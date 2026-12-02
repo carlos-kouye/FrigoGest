@@ -28,6 +28,7 @@ import { DashboardModule } from './components/DashboardModule.tsx';
 import { FinanceModule } from './components/FinanceModule.tsx';
 import { OrdersModule } from './components/OrdersModule.tsx';
 import { PosModule } from './components/PosModule.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsExcelModule } from './components/ReportsExcelModule.tsx';
 import { StocksModule } from './components/StocksModule.tsx';
 import { SuperAdminModule } from './components/SuperAdminModule.tsx';
@@ -276,6 +277,7 @@ export default function App() {
             <div className="font-semibold text-white truncate">{user.full_name}</div>
             <div className="text-slate-400">{ROLE_LABELS[user.role] ?? user.role}</div>
           </div>
+          <PWAInstallButton variant="sidebar" />
           <button
             type="button"
             onClick={() => setView('vitrine')}
@@ -352,6 +354,7 @@ export default function App() {
                 })}
               </nav>
               <div className="p-4 border-t border-white/10 space-y-2 text-xs">
+                <PWAInstallButton variant="sidebar" />
                 <button
                   type="button"
                   onClick={() => {

@@ -45,6 +45,7 @@ import { apiFetch, formatMoney } from '../api/client.ts';
 import { ThemeToggle } from '../theme.tsx';
 import type { SubscriptionPlan } from '../types.ts';
 import { FrigoGestLogo } from './AquaGestLogo.tsx';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
 
 interface VitrinePageProps {
   onOpenApp: (mode?: 'register' | 'login', plan?: SubscriptionPlan) => void;
@@ -478,6 +479,7 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
 
           <div className="hidden lg:flex items-center gap-3 shrink-0">
             <ThemeToggle />
+            <PWAInstallButton variant="navbar" />
             {!isAuthenticated && (
               <button
                 type="button"
@@ -564,6 +566,7 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
                     <span>{isAuthenticated ? 'Mon espace' : 'Créer un compte'}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
+                  <PWAInstallButton variant="mobile-menu" className="sm:col-span-2" />
                 </div>
               </div>
             </motion.div>
@@ -664,13 +667,9 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
 
             <h1 className="font-display text-[26px] sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.09] [text-wrap:balance]">
               Votre{' '}
-              <span className="text-teal-300">poissonnerie</span>{' '}
-              et{' '}
-              <span className="inline-block px-2 py-0.5 mx-0.5 rounded-xl border border-teal-400/60 bg-teal-400/12 text-teal-200">
-                chambre froide
-              </span>
-              , parfaitement{' '}
-              <span className="text-[#F97316]">maîtrisées</span>.
+              <span className="text-[#FB923C]">poissonnerie</span>{' '}
+              et chambre froide, parfaitement{' '}
+              <span className="text-[#FB923C]">maîtrisées</span>.
             </h1>
 
             <p className="mt-2.5 sm:mt-4 text-xs sm:text-base lg:text-lg text-slate-200/90 leading-relaxed max-w-2xl mx-auto">
@@ -688,12 +687,7 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
                 <span>{isAuthenticated ? 'Ouvrir mon espace' : 'Créer mon compte gratuit'}</span>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </motion.button>
-              <a
-                href="#processus"
-                className="px-4 sm:px-5 py-2.5 sm:py-3.5 text-xs sm:text-sm font-semibold text-white bg-white/10 border border-white/25 rounded-lg hover:bg-white/20 transition-colors whitespace-nowrap backdrop-blur-sm text-center"
-              >
-                Voir le processus
-              </a>
+              <PWAInstallButton variant="hero" />
             </div>
 
             <div className="mt-3.5 sm:mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] sm:text-xs text-teal-100/80">
@@ -1313,14 +1307,17 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
                     <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                       Sur mobile, les grands tableaux s’effacent au profit de cartes lisibles, d’une barre de raccourcis fixes en bas d’écran et de 4 actions rapides (Vente, Stock, Inventaire, Clients) utilisables d’une seule main.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => onOpenApp('register')}
-                      className="px-5 py-2.5 text-xs font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-lg inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <span>Tester l’espace mobile</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onOpenApp('register')}
+                        className="px-5 py-2.5 text-xs font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-lg inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <span>Tester l’espace mobile</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                      <PWAInstallButton variant="mobile-menu" className="!w-auto !py-2.5 !px-4 !text-xs" />
+                    </div>
                   </div>
 
                   {/* Mobile Device Frame Simulation */}
@@ -1895,51 +1892,52 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
         </div>
       </section>
 
-      {/* Section 5: Bloc CTA Autonome à Fort Contraste (Bande pleine largeur distincte) */}
-      <section className="relative overflow-hidden py-16 sm:py-24 bg-[#061830] dark:bg-[#030B17] text-white border-b border-teal-500/20">
-        {/* Sculpted Deep Oceanic Atmosphere */}
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              'radial-gradient(58% 72% at 18% 10%, rgba(20, 184, 166, 0.24) 0%, transparent 65%), radial-gradient(48% 65% at 84% 90%, rgba(249, 115, 22, 0.18) 0%, transparent 65%)',
-          }}
-        />
-
-        <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6">
+      {/* Section 5: Bloc CTA Encadré avec Marges Latérales Distinctes */}
+      <section className="py-14 sm:py-20 bg-[#F4F7FB] dark:bg-[#040E1C] border-t border-slate-200 dark:border-slate-800/80">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
           <motion.div
             initial={{ opacity: 0, y: 18 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.25 }}
             transition={{ duration: 0.45, ease: EASE_OUT }}
-            className="text-center max-w-3xl mx-auto"
+            className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#061830] dark:bg-[#030B17] border-2 border-teal-400/40 px-6 py-12 sm:px-12 sm:py-16 text-center text-white shadow-2xl shadow-slate-950/25"
           >
-            <p className="text-xs sm:text-sm font-semibold text-teal-300 mb-3">
-              Prise en main immédiate · Plan Découverte gratuit
-            </p>
-            <h2 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white leading-[1.1] [text-wrap:balance]">
-              Prêt à maîtriser chaque kilo en stock et chaque franc encaissé ?
-            </h2>
-            <p className="mt-4 text-sm sm:text-lg text-slate-200/90 leading-relaxed max-w-2xl mx-auto">
-              Créez votre compte administrateur en moins d’une minute, configurez votre poissonnerie ou dépôt frigorifique et commencez à enregistrer vos premières ventes sans risquer d’erreur Excel.
-            </p>
+            {/* Sculpted Deep Oceanic Atmosphere contained inside the framed CTA card */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  'radial-gradient(58% 72% at 18% 10%, rgba(20, 184, 166, 0.28) 0%, transparent 65%), radial-gradient(48% 65% at 84% 90%, rgba(249, 115, 22, 0.20) 0%, transparent 65%)',
+              }}
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-teal-300/70 to-transparent pointer-events-none"
+            />
 
-            <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5">
-              <button
-                type="button"
-                onClick={() => onOpenApp('register', 'decouverte')}
-                className="w-full sm:w-auto px-7 py-3.5 text-sm font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-lg shadow-[#F97316]/30"
-              >
-                <span>{isAuthenticated ? 'Accéder à mon espace' : 'Créer mon compte gratuitement'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <a
-                href="#tarifs"
-                className="w-full sm:w-auto px-6 py-3.5 text-sm font-semibold text-white bg-white/10 hover:bg-white/20 border border-white/25 rounded-lg transition-colors whitespace-nowrap"
-              >
-                Comparer les formules
-              </a>
+            <div className="relative z-10 max-w-2xl mx-auto">
+              <p className="text-xs sm:text-sm font-semibold text-teal-300 mb-3">
+                Prise en main immédiate · Plan Découverte gratuit
+              </p>
+              <h2 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
+                Prêt à maîtriser chaque kilo en stock et chaque franc encaissé ?
+              </h2>
+              <p className="mt-4 text-sm sm:text-base text-slate-200/90 leading-relaxed">
+                Créez votre compte administrateur en moins d’une minute, configurez votre poissonnerie ou dépôt frigorifique et commencez à enregistrer vos premières ventes sans risquer d’erreur Excel.
+              </p>
+
+              <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenApp('register', 'decouverte')}
+                  className="w-full sm:w-auto px-7 py-3.5 text-sm font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-lg transition-colors inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shadow-lg shadow-[#F97316]/30"
+                >
+                  <span>{isAuthenticated ? 'Accéder à mon espace' : 'Créer mon compte gratuitement'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <PWAInstallButton variant="cta" />
+              </div>
             </div>
           </motion.div>
         </div>
