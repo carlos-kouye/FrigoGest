@@ -1,0 +1,6 @@
+{
+  "name": "FrigoGest",
+  "description": "Votre poissonnerie et dépôt frigorifique, parfaitement maîtrisés. Logiciel SaaS de gestion de stocks, chambres froides, caisse, commandes, recettes et dépenses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

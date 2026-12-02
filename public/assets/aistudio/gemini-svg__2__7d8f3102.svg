@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="FrigoGest icône">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="none" stroke="#0F3D5E" stroke-width="6" stroke-dasharray="186 34" stroke-dashoffset="-8" stroke-linecap="round" />
+  <path d="M14 34 C22 20, 38 20, 49 32 C38 44, 22 44, 14 34 Z" fill="none" stroke="#0E7490" stroke-width="5.5" stroke-linejoin="round" />
+  <circle cx="37" cy="32" r="3.5" fill="#0D9488" />
+  <line x1="17" y1="49" x2="47" y2="49" stroke="#0F3D5E" stroke-width="4.5" stroke-linecap="round" />
+</svg>
