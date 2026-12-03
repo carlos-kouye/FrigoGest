@@ -379,15 +379,15 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
   const heroTorchHalo = useMotionTemplate`radial-gradient(400px circle at ${heroX}px ${heroY}px, rgba(20, 184, 166, 0.34), rgba(14, 165, 233, 0.14) 45%, transparent 74%)`;
   const heroHotspot = useMotionTemplate`radial-gradient(130px circle at ${heroX}px ${heroY}px, rgba(204, 251, 241, 0.25), transparent 72%)`;
 
-  // SaaSy-Dark inspired 3D perspective scroll-driven tilt that flattens upright smoothly on scroll
+  // Smooth 3D perspective scroll-driven lift that straightens upright on scroll
   const { scrollYProgress: dashboardScroll } = useScroll({
     target: dashboardStageRef,
-    offset: ['start 95%', 'center 52%'],
+    offset: ['start 85%', 'start 26%'],
   });
   const smoothScroll = useSpring(dashboardScroll, { stiffness: 140, damping: 24, mass: 0.4 });
-  const rawRotateX = useTransform(smoothScroll, [0, 1], [12, 0]);
-  const rawScale = useTransform(smoothScroll, [0, 1], [0.96, 1]);
-  const rawY = useTransform(smoothScroll, [0, 1], [16, 0]);
+  const rawRotateX = useTransform(smoothScroll, [0, 1], [10, 0]);
+  const rawScale = useTransform(smoothScroll, [0, 1], [0.97, 1]);
+  const rawY = useTransform(smoothScroll, [0, 1], [22, 0]);
 
   useEffect(() => {
     const el = heroRef.current;
@@ -653,30 +653,32 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
           </div>
         </div>
 
-        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 pt-6 pb-12 sm:pt-9 sm:pb-16 lg:pt-11 lg:pb-20">
-          {/* Centered Commanding Headline & CTAs — tuned so Dashboard peeks above the fold on Mobile & Desktop */}
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 pt-7 pb-12 sm:pt-10 sm:pb-16 lg:pt-12 lg:pb-20">
+          {/* Centered Commanding Headline & CTAs — tuned so Dashboard peeks through Chambre above the fold on Mobile */}
           <motion.div
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.42, ease: EASE_OUT }}
             className="max-w-3xl mx-auto text-center"
           >
-            <p className="text-[11px] sm:text-sm font-semibold tracking-wide text-teal-300 mb-2 sm:mb-3">
-              Plateforme dédiée aux professionnels des poissonneries & dépôts frigorifiques
-            </p>
+            <div className="mb-3 sm:mb-4 flex justify-center">
+              <span className="inline-flex items-center justify-center max-w-[92vw] sm:max-w-none px-3 py-1 sm:px-4 sm:py-1.5 rounded-full bg-teal-500/12 border border-teal-400/30 text-[10px] sm:text-xs font-semibold tracking-wide text-teal-200 leading-tight">
+                Plateforme dédiée · Poissonneries & dépôts frigorifiques
+              </span>
+            </div>
 
-            <h1 className="font-display text-[26px] sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.09] [text-wrap:balance]">
+            <h1 className="mt-1 mb-3 sm:mb-4 font-display text-[25px] sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
               Votre{' '}
               <span className="text-[#FB923C]">poissonnerie</span>{' '}
               et chambre froide, parfaitement{' '}
               <span className="text-[#FB923C]">maîtrisées</span>.
             </h1>
 
-            <p className="mt-2.5 sm:mt-4 text-xs sm:text-base lg:text-lg text-slate-200/90 leading-relaxed max-w-2xl mx-auto">
+            <p className="mt-3 sm:mt-4 text-xs sm:text-base lg:text-lg text-slate-200/90 leading-relaxed max-w-2xl mx-auto">
               Passez d’Excel à un logiciel dédié isolé pour votre commerce : stocks en kilos ou cartons, caisse rapide, marges nettes en direct et suivi des avaries.
             </p>
 
-            <div className="mt-4 sm:mt-6 flex flex-row flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
+            <div className="mt-5 sm:mt-6 flex flex-row flex-wrap items-center justify-center gap-3 sm:gap-4">
               <motion.button
                 type="button"
                 whileHover={{ y: -2, scale: 1.01 }}
@@ -690,7 +692,7 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
               <PWAInstallButton variant="hero" />
             </div>
 
-            <div className="mt-3.5 sm:mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] sm:text-xs text-teal-100/80">
+            <div className="hidden sm:flex mt-5 flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-teal-100/80">
               <span>Espace isolé par commerce</span>
               <span aria-hidden="true">·</span>
               <span>Calculs kg / carton automatiques</span>
@@ -1006,6 +1008,14 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
                 </div>
               </div>
             </motion.div>
+          </div>
+
+          <div className="mt-4 flex sm:hidden flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-teal-100/80 text-center">
+            <span>Espace isolé par commerce</span>
+            <span aria-hidden="true">·</span>
+            <span>Calculs kg / carton automatiques</span>
+            <span aria-hidden="true">·</span>
+            <span>Import & export Excel (.xlsx)</span>
           </div>
         </div>
 
