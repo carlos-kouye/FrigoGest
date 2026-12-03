@@ -374,14 +374,48 @@ export interface OrganizationSummary {
   status: 'active' | 'suspended';
   billing_cycle?: BillingCycle;
   plan_expires_at?: string;
+  business_type?: string;
   created_at: string;
   stores_count: number;
   users_count: number;
   products_count: number;
   sales_count: number;
+  revenue_total?: number;
   owner_name: string | null;
   owner_email: string | null;
+  owner_phone?: string | null;
   last_activity: string | null;
+}
+
+export interface OrganizationDetail {
+  organization: OrganizationSummary;
+  stores: {
+    id: number;
+    name: string;
+    code: string;
+    address: string;
+    phone: string;
+    currency: string;
+    created_at: string;
+  }[];
+  users: {
+    id: number;
+    store_id: number;
+    full_name: string;
+    email: string;
+    role: UserRole;
+    is_active: number;
+    created_at: string;
+  }[];
+  payments: SubscriptionPayment[];
+  recentLogs: {
+    id: number;
+    user_name: string;
+    action: string;
+    entity_type: string;
+    details: string;
+    created_at: string;
+  }[];
 }
 
 export interface ContactLead {

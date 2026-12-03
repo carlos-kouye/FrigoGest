@@ -42,6 +42,7 @@ import {
   useTransform,
 } from 'motion/react';
 import { apiFetch, formatMoney } from '../api/client.ts';
+import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { ThemeToggle } from '../theme.tsx';
 import type { SubscriptionPlan } from '../types.ts';
 import { FrigoGestLogo } from './AquaGestLogo.tsx';
@@ -363,6 +364,7 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
   const heroRef = useRef<HTMLElement>(null);
   const dashboardStageRef = useRef<HTMLDivElement>(null);
   const prefersReducedMotion = useReducedMotion();
+  const { isInstalled } = usePWAInstall();
 
   const [heroBeamActive, setHeroBeamActive] = useState(false);
   const [heroTab, setHeroTab] = useState<'overview' | 'pos' | 'coldroom'>('overview');
@@ -667,10 +669,13 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
               </span>
             </div>
 
-            <h1 className="mt-1 mb-3 sm:mb-4 font-display text-[25px] sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
+            <h1 className="mt-1 mb-3 sm:mb-4 font-display text-[24px] sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.16] sm:leading-[1.09] max-w-[330px] sm:max-w-none mx-auto sm:[text-wrap:balance]">
               Votre{' '}
-              <span className="text-[#FB923C]">poissonnerie</span>{' '}
-              et chambre froide, parfaitement{' '}
+              <span className="text-[#FB923C]">poissonnerie</span>
+              <br className="sm:hidden" />{' '}
+              et chambre froide,
+              <br className="sm:hidden" />{' '}
+              parfaitement{' '}
               <span className="text-[#FB923C]">maîtrisées</span>.
             </h1>
 
@@ -689,7 +694,16 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
                 <span>{isAuthenticated ? 'Ouvrir mon espace' : 'Créer mon compte gratuit'}</span>
                 <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </motion.button>
-              <PWAInstallButton variant="hero" />
+              {isInstalled ? (
+                <a
+                  href="#processus"
+                  className="px-4 sm:px-5 py-2.5 sm:py-3.5 text-xs sm:text-sm font-semibold text-white bg-white/10 border border-white/25 rounded-lg hover:bg-white/20 transition-colors whitespace-nowrap backdrop-blur-sm text-center"
+                >
+                  Voir le processus
+                </a>
+              ) : (
+                <PWAInstallButton variant="hero" />
+              )}
             </div>
 
             <div className="hidden sm:flex mt-5 flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-teal-100/80">

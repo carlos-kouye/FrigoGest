@@ -2791,13 +2791,16 @@ apiRouter.get('/super-admin/overview', requireSuperAdmin, (_req: SuperAdminReque
         o.status,
         o.billing_cycle,
         o.plan_expires_at,
+        o.business_type,
         o.created_at,
         (SELECT COUNT(*) FROM stores s WHERE s.organization_id = o.id) AS stores_count,
         (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) AS users_count,
         (SELECT COUNT(*) FROM products p JOIN stores s ON s.id = p.store_id WHERE s.organization_id = o.id) AS products_count,
         (SELECT COUNT(*) FROM sales sa JOIN stores s ON s.id = sa.store_id WHERE s.organization_id = o.id) AS sales_count,
+        (SELECT COALESCE(SUM(sa.total_amount), 0) FROM sales sa JOIN stores s ON s.id = sa.store_id WHERE s.organization_id = o.id) AS revenue_total,
         (SELECT u.full_name FROM users u WHERE u.organization_id = o.id AND u.role = 'admin' ORDER BY u.id ASC LIMIT 1) AS owner_name,
         (SELECT u.email FROM users u WHERE u.organization_id = o.id AND u.role = 'admin' ORDER BY u.id ASC LIMIT 1) AS owner_email,
+        (SELECT s.phone FROM stores s WHERE s.organization_id = o.id ORDER BY s.id ASC LIMIT 1) AS owner_phone,
         (SELECT MAX(al.created_at) FROM audit_logs al JOIN stores s ON s.id = al.store_id WHERE s.organization_id = o.id) AS last_activity
       FROM organizations o
       WHERE EXISTS (SELECT 1 FROM users u WHERE u.organization_id = o.id)
@@ -2810,13 +2813,16 @@ apiRouter.get('/super-admin/overview', requireSuperAdmin, (_req: SuperAdminReque
       status: 'active' | 'suspended';
       billing_cycle: 'monthly' | 'annual';
       plan_expires_at: string;
+      business_type: string;
       created_at: string;
       stores_count: number;
       users_count: number;
       products_count: number;
       sales_count: number;
+      revenue_total: number;
       owner_name: string | null;
       owner_email: string | null;
+      owner_phone: string | null;
       last_activity: string | null;
     }>;
 
@@ -2881,6 +2887,7 @@ apiRouter.patch('/super-admin/organizations/:id', requireSuperAdmin, (req: Super
   const rawStatus = cleanStr(req.body?.status, 30).toLowerCase();
   const rawCycle = cleanStr(req.body?.billing_cycle, 20).toLowerCase();
   const rawExpires = cleanStr(req.body?.plan_expires_at, 30);
+  const extendDays = Number(req.body?.extend_days) || 0;
 
   const nextPlan =
     rawPlan === 'decouverte' || rawPlan === 'croissance' || rawPlan === 'entreprise'
@@ -2891,7 +2898,11 @@ apiRouter.patch('/super-admin/organizations/:id', requireSuperAdmin, (req: Super
       ? rawStatus
       : existing.status;
   const nextCycle = rawCycle === 'annual' || rawCycle === 'monthly' ? rawCycle : existing.billing_cycle || 'monthly';
-  const nextExpires = rawExpires || existing.plan_expires_at || '';
+  let nextExpires = rawExpires || existing.plan_expires_at || '';
+  if (extendDays > 0 && extendDays <= 730) {
+    const baseDate = nextExpires && nextExpires >= todayISO() ? nextExpires.slice(0, 10) : todayISO();
+    nextExpires = addDaysISO(baseDate, extendDays);
+  }
 
   db.prepare('UPDATE organizations SET plan = ?, status = ?, billing_cycle = ?, plan_expires_at = ? WHERE id = ?').run(
     nextPlan,
@@ -2904,6 +2915,141 @@ apiRouter.patch('/super-admin/organizations/:id', requireSuperAdmin, (req: Super
     .prepare('SELECT id, name, plan, status, billing_cycle, plan_expires_at, created_at FROM organizations WHERE id = ?')
     .get(id);
   res.json({ organization: updated });
+});
+
+apiRouter.get('/super-admin/organizations/:id', requireSuperAdmin, (req: SuperAdminRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identifiant commerce invalide.' });
+    return;
+  }
+
+  const org = db
+    .prepare(`
+      SELECT
+        o.id, o.name, o.plan, o.status, o.billing_cycle, o.plan_expires_at, o.business_type, o.created_at,
+        (SELECT COUNT(*) FROM stores s WHERE s.organization_id = o.id) AS stores_count,
+        (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id) AS users_count,
+        (SELECT COUNT(*) FROM products p JOIN stores s ON s.id = p.store_id WHERE s.organization_id = o.id) AS products_count,
+        (SELECT COUNT(*) FROM sales sa JOIN stores s ON s.id = sa.store_id WHERE s.organization_id = o.id) AS sales_count,
+        (SELECT COALESCE(SUM(sa.total_amount), 0) FROM sales sa JOIN stores s ON s.id = sa.store_id WHERE s.organization_id = o.id) AS revenue_total,
+        (SELECT u.full_name FROM users u WHERE u.organization_id = o.id AND u.role = 'admin' ORDER BY u.id ASC LIMIT 1) AS owner_name,
+        (SELECT u.email FROM users u WHERE u.organization_id = o.id AND u.role = 'admin' ORDER BY u.id ASC LIMIT 1) AS owner_email,
+        (SELECT s.phone FROM stores s WHERE s.organization_id = o.id ORDER BY s.id ASC LIMIT 1) AS owner_phone,
+        (SELECT MAX(al.created_at) FROM audit_logs al JOIN stores s ON s.id = al.store_id WHERE s.organization_id = o.id) AS last_activity
+      FROM organizations o
+      WHERE o.id = ?
+    `)
+    .get(id);
+
+  if (!org) {
+    res.status(404).json({ error: 'Commerce introuvable.' });
+    return;
+  }
+
+  const stores = db
+    .prepare('SELECT id, name, code, address, phone, currency, created_at FROM stores WHERE organization_id = ? ORDER BY id ASC')
+    .all(id);
+  const users = db
+    .prepare('SELECT id, store_id, full_name, email, role, is_active, created_at FROM users WHERE organization_id = ? ORDER BY id ASC')
+    .all(id);
+  const payments = db
+    .prepare('SELECT * FROM subscription_payments WHERE organization_id = ? ORDER BY id DESC LIMIT 20')
+    .all(id);
+  const recentLogs = db
+    .prepare(`
+      SELECT al.id, al.user_name, al.action, al.entity_type, al.details, al.created_at
+      FROM audit_logs al
+      JOIN stores s ON s.id = al.store_id
+      WHERE s.organization_id = ?
+      ORDER BY al.id DESC
+      LIMIT 15
+    `)
+    .all(id);
+
+  res.json({ organization: org, stores, users, payments, recentLogs });
+});
+
+apiRouter.delete('/super-admin/organizations/:id', requireSuperAdmin, (req: SuperAdminRequest, res: Response) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Identifiant commerce invalide.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id, name FROM organizations WHERE id = ?').get(id) as
+    | { id: number; name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Commerce introuvable.' });
+    return;
+  }
+
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const storeRows = db.prepare('SELECT id FROM stores WHERE organization_id = ?').all(id) as { id: number }[];
+    const storeIds = storeRows.map((s) => s.id);
+
+    if (storeIds.length > 0) {
+      const ph = storeIds.map(() => '?').join(',');
+      db.prepare(`DELETE FROM sale_items WHERE sale_id IN (SELECT id FROM sales WHERE store_id IN (${ph}))`).run(...storeIds);
+      db.prepare(`DELETE FROM sales WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM customer_payments WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM customers WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM stock_movements WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE store_id IN (${ph}))`).run(...storeIds);
+      db.prepare(`DELETE FROM supplier_payments WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM orders WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM suppliers WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM product_packagings WHERE product_id IN (SELECT id FROM products WHERE store_id IN (${ph}))`).run(...storeIds);
+      db.prepare(`DELETE FROM products WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM categories WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM units WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM cash_variances WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM expense_categories WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM expenses WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM payment_methods WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM app_settings WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM audit_logs WHERE store_id IN (${ph})`).run(...storeIds);
+      db.prepare(`DELETE FROM users WHERE organization_id = ? OR store_id IN (${ph})`).run(id, ...storeIds);
+      db.prepare('DELETE FROM stores WHERE organization_id = ?').run(id);
+    } else {
+      db.prepare('DELETE FROM users WHERE organization_id = ?').run(id);
+    }
+
+    db.prepare('DELETE FROM subscription_payments WHERE organization_id = ?').run(id);
+    db.prepare('DELETE FROM organizations WHERE id = ?').run(id);
+    db.exec('COMMIT');
+
+    res.json({ ok: true, deletedId: id, deletedName: existing.name });
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Suppression du commerce impossible.' });
+  }
+});
+
+apiRouter.post('/super-admin/users/:id/reset-password', requireSuperAdmin, (req: SuperAdminRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (!Number.isInteger(id) || id <= 0 || newPassword.length < 6) {
+    res.status(400).json({ error: 'Mot de passe provisoire requis (6 caractères minimum).' });
+    return;
+  }
+
+  const user = db.prepare('SELECT id, email, full_name FROM users WHERE id = ?').get(id) as
+    | { id: number; email: string; full_name: string }
+    | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), id);
+  res.json({ ok: true, userId: id, email: user.email });
 });
 
 apiRouter.patch('/super-admin/subscription-payments/:id', requireSuperAdmin, (req: SuperAdminRequest, res: Response) => {
