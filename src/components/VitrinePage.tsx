@@ -231,7 +231,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Comment fonctionne l’activation des plans payants par Mobile Money ?',
-    a: 'Les connecteurs MTN MoMo, Moov Money, Celtiis Cash, Fedapay et Kkiapay sont architecturés dans la plateforme. Tant que les clés API marchands de production ne sont pas renseignées, toute demande soumise depuis l’onglet Abonnement est vérifiée et activée manuellement par le propriétaire FrigoGest.',
+    a: 'FrigoGest intègre la passerelle FeexPay (MTN MoMo, Moov Money, Celtiis Cash, Orange Money & Cartes bancaires) en mode test Sandbox et Production avec vérification automatique par Webhook, ainsi que la validation manuelle par référence de transfert.',
   },
 ];
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Building2, CheckCircle2, Clock, CreditCard, Download, Plus, Shield, UserPlus } from 'lucide-react';
+import { AlertCircle, Building2, CheckCircle2, Clock, CreditCard, Download, Plus, RefreshCw, Shield, Smartphone, UserPlus } from 'lucide-react';
 import { ROLE_LABELS, apiFetch, downloadAuthorizedFile, formatDateFr, formatMoney } from '../api/client.ts';
 import type {
   BillingCycle,
@@ -28,12 +28,11 @@ interface AuditLog {
   created_at: string;
 }
 
-const CHANNEL_LABELS: Record<PaymentChannel, string> = {
+const CHANNEL_LABELS: Record<string, string> = {
+  feexpay: 'FeexPay (Automatique)',
   mtn_momo: 'MTN MoMo',
   moov_money: 'Moov Money',
   celtiis_cash: 'Celtiis Cash',
-  fedapay: 'Fedapay',
-  kkiapay: 'Kkiapay',
   bank_transfer: 'Virement bancaire',
   manual: 'Validation manuelle',
 };
@@ -73,16 +72,21 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
     plan: 'croissance' | 'entreprise';
     billingCycle: BillingCycle;
     paymentChannel: PaymentChannel;
+    phoneNumber: string;
+    network: 'MTN' | 'MOOV' | 'CELTIIS' | 'ORANGE' | 'WAVE';
     providerReference: string;
     notes: string;
   }>({
     plan: 'croissance',
     billingCycle: 'monthly',
-    paymentChannel: 'mtn_momo',
+    paymentChannel: 'feexpay',
+    phoneNumber: '',
+    network: 'MTN',
     providerReference: '',
     notes: '',
   });
   const [submittingBilling, setSubmittingBilling] = useState(false);
+  const [verifyingRef, setVerifyingRef] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
@@ -210,13 +214,28 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
     setFeedback('');
     setSubmittingBilling(true);
     try {
-      const res = await apiFetch<{ message: string }>('/billing/requests', {
-        method: 'POST',
-        body: JSON.stringify(billingForm),
-      });
-      setBillingForm((prev) => ({ ...prev, providerReference: '', notes: '' }));
-      setFeedback(res.message);
-      toast.success('Demande d’abonnement transmise au propriétaire FrigoGest.');
+      if (billingForm.paymentChannel === 'feexpay' && billingInfo?.feexpay?.configured) {
+        const res = await apiFetch<{ message: string; reference: string }>('/billing/feexpay/initiate', {
+          method: 'POST',
+          body: JSON.stringify({
+            plan: billingForm.plan,
+            billingCycle: billingForm.billingCycle,
+            phoneNumber: billingForm.phoneNumber,
+            network: billingForm.network,
+          }),
+        });
+        setBillingForm((prev) => ({ ...prev, phoneNumber: '' }));
+        setFeedback(`${res.message} (Référence : ${res.reference})`);
+        toast.success('Demande Mobile Money envoyée via FeexPay.');
+      } else {
+        const res = await apiFetch<{ message: string }>('/billing/requests', {
+          method: 'POST',
+          body: JSON.stringify(billingForm),
+        });
+        setBillingForm((prev) => ({ ...prev, providerReference: '', notes: '' }));
+        setFeedback(res.message);
+        toast.success('Demande d’abonnement transmise au propriétaire FrigoGest.');
+      }
       await loadAll();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur envoi demande abonnement.';
@@ -224,6 +243,33 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
       toast.error(msg);
     } finally {
       setSubmittingBilling(false);
+    }
+  }
+
+  async function handleVerifyFeexPay(reference: string) {
+    setError('');
+    setFeedback('');
+    setVerifyingRef(reference);
+    try {
+      const res = await apiFetch<{ remoteStatus: string }>(`/billing/feexpay/verify/${encodeURIComponent(reference)}`, {
+        method: 'POST',
+      });
+      if (res.remoteStatus === 'SUCCESSFUL' || res.remoteStatus === 'SUCCESS' || res.remoteStatus === 'PAID') {
+        toast.success('Paiement confirmé par FeexPay ! Votre formule est activée.');
+        setFeedback('Paiement confirmé par FeexPay ! Votre formule a été activée automatiquement.');
+      } else if (res.remoteStatus === 'FAILED' || res.remoteStatus === 'CANCELLED') {
+        toast.error('La transaction FeexPay a échoué ou été annulée.');
+        setError('La transaction FeexPay a échoué ou été annulée.');
+      } else {
+        toast.info(`Statut FeexPay actuel : ${res.remoteStatus || 'EN ATTENTE'}. Validez sur votre téléphone puis réessayez.`);
+      }
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Vérification impossible.';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setVerifyingRef(null);
     }
   }
 
@@ -492,7 +538,7 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
               </div>
             </div>
 
-            {/* Upgrade / Mobile Money Request Form */}
+            {/* Upgrade / FeexPay & Mobile Money Request Form */}
             <form
               onSubmit={handleSubmitBillingRequest}
               className="lg:col-span-7 bg-white dark:bg-[#0D1A2D] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4"
@@ -502,15 +548,25 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                   <CreditCard className="w-4 h-4 text-[#F97316]" />
                   <span>Passer à un plan supérieur ou renouveler</span>
                 </h2>
-                <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 px-2.5 py-1 rounded-md">
-                  Connecteurs prêts API · Validation propriétaire
+                <span
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
+                    billingInfo.feexpay?.configured
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  }`}
+                >
+                  {billingInfo.feexpay?.configured
+                    ? `FeexPay connecté (${billingInfo.feexpay.mode === 'live' ? 'Production' : 'Sandbox Test'})`
+                    : 'FeexPay prêt · Validation manuelle active'}
                 </span>
               </div>
 
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
                 <span>
-                  Les passerelles Bénin/Afrique (MTN MoMo, Moov Money, Celtiis Cash, Fedapay, Kkiapay) sont structurées côté serveur. En attendant la connexion de vos clés API marchands en production, indiquez votre canal et votre référence de transfert pour activation par le propriétaire FrigoGest.
+                  {billingForm.paymentChannel === 'feexpay' && billingInfo.feexpay?.configured
+                    ? 'Paiement direct par notification push Mobile Money via FeexPay : entrez votre numéro avec indicatif (ex : 2290197000000) puis validez votre code secret sur votre téléphone.'
+                    : 'En mode transfert direct ou tant que les clés FeexPay ne sont pas renseignées sur le serveur, envoyez le montant par Mobile Money puis saisissez votre référence pour activation rapide.'}
                 </span>
               </div>
 
@@ -565,37 +621,74 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                   >
                     {billingInfo.gateways.map((g) => (
                       <option key={g.id} value={g.id}>
-                        {g.label} ({g.region})
+                        {g.label}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Référence transaction / ID transfert</label>
-                  <input
-                    type="text"
-                    value={billingForm.providerReference}
-                    onChange={(e) => setBillingForm({ ...billingForm, providerReference: e.target.value })}
-                    placeholder="Ex : MOMO-2026-84512"
-                    className={`${inputCls} font-mono`}
-                  />
-                </div>
+
+                {billingForm.paymentChannel === 'feexpay' && billingInfo.feexpay?.configured ? (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Opérateur Mobile Money</label>
+                    <select
+                      value={billingForm.network}
+                      onChange={(e) => setBillingForm({ ...billingForm, network: e.target.value as typeof billingForm.network })}
+                      className={inputCls}
+                    >
+                      <option value="MTN">MTN MoMo</option>
+                      <option value="MOOV">Moov Money</option>
+                      <option value="CELTIIS">Celtiis Cash</option>
+                      <option value="ORANGE">Orange Money</option>
+                      <option value="WAVE">Wave</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Référence transaction / ID transfert</label>
+                    <input
+                      type="text"
+                      value={billingForm.providerReference}
+                      onChange={(e) => setBillingForm({ ...billingForm, providerReference: e.target.value })}
+                      placeholder="Ex : MOMO-2026-84512"
+                      className={`${inputCls} font-mono`}
+                    />
+                  </div>
+                )}
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Note complémentaire (optionnel)</label>
-                <input
-                  type="text"
-                  value={billingForm.notes}
-                  onChange={(e) => setBillingForm({ ...billingForm, notes: e.target.value })}
-                  placeholder="Numéro expéditeur ou précision pour la validation..."
-                  className={inputCls}
-                />
-              </div>
+              {billingForm.paymentChannel === 'feexpay' && billingInfo.feexpay?.configured ? (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Numéro Mobile Money avec indicatif *
+                  </label>
+                  <div className="relative">
+                    <Smartphone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="tel"
+                      required
+                      value={billingForm.phoneNumber}
+                      onChange={(e) => setBillingForm({ ...billingForm, phoneNumber: e.target.value })}
+                      placeholder="Ex : 2290197000000"
+                      className={`${inputCls} pl-9 font-mono`}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Note complémentaire (optionnel)</label>
+                  <input
+                    type="text"
+                    value={billingForm.notes}
+                    onChange={(e) => setBillingForm({ ...billingForm, notes: e.target.value })}
+                    placeholder="Numéro expéditeur ou précision pour la validation..."
+                    className={inputCls}
+                  />
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <div className="text-xs text-slate-600 dark:text-slate-300">
-                  Montant à valider :{' '}
+                  Montant à régler :{' '}
                   <strong className="font-mono text-base text-[#0B1F3A] dark:text-white tabular-nums">
                     {formatMoney(billingCyclePrice(billingInfo, billingForm.plan, billingForm.billingCycle))}
                   </strong>
@@ -605,7 +698,11 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                   disabled={submittingBilling}
                   className="px-5 py-2.5 text-xs font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-lg cursor-pointer transition-colors disabled:opacity-60"
                 >
-                  {submittingBilling ? 'Envoi...' : 'Enregistrer la demande d’activation'}
+                  {submittingBilling
+                    ? 'Traitement...'
+                    : billingForm.paymentChannel === 'feexpay' && billingInfo.feexpay?.configured
+                    ? 'Payer maintenant via FeexPay'
+                    : 'Enregistrer la demande d’activation'}
                 </button>
               </div>
             </form>
@@ -646,9 +743,22 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                           <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             Réf : {p.provider_reference || '—'}
                           </span>
-                          <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${meta.cls}`}>
-                            {meta.label}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${meta.cls}`}>
+                              {meta.label}
+                            </span>
+                            {p.payment_channel === 'feexpay' && p.status === 'pending_validation' && p.provider_reference && (
+                              <button
+                                type="button"
+                                disabled={verifyingRef === p.provider_reference}
+                                onClick={() => handleVerifyFeexPay(p.provider_reference)}
+                                className="px-2 py-0.5 rounded bg-teal-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <RefreshCw className={`w-3 h-3 ${verifyingRef === p.provider_reference ? 'animate-spin' : ''}`} />
+                                <span>Vérifier</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -687,14 +797,27 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                               {formatMoney(p.amount)}
                             </td>
                             <td className="px-5 py-3">
-                              <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold ${meta.cls}`}>
-                                {p.status === 'paid' ? (
-                                  <CheckCircle2 className="w-3 h-3" />
-                                ) : (
-                                  <Clock className="w-3 h-3" />
+                              <div className="flex items-center gap-2">
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold ${meta.cls}`}>
+                                  {p.status === 'paid' ? (
+                                    <CheckCircle2 className="w-3 h-3" />
+                                  ) : (
+                                    <Clock className="w-3 h-3" />
+                                  )}
+                                  <span>{meta.label}</span>
+                                </span>
+                                {p.payment_channel === 'feexpay' && p.status === 'pending_validation' && p.provider_reference && (
+                                  <button
+                                    type="button"
+                                    disabled={verifyingRef === p.provider_reference}
+                                    onClick={() => handleVerifyFeexPay(p.provider_reference)}
+                                    className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RefreshCw className={`w-3 h-3 ${verifyingRef === p.provider_reference ? 'animate-spin' : ''}`} />
+                                    <span>Vérifier statut</span>
+                                  </button>
                                 )}
-                                <span>{meta.label}</span>
-                              </span>
+                              </div>
                             </td>
                           </tr>
                         );

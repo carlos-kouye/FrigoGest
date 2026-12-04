@@ -302,11 +302,10 @@ export interface DashboardData {
 export type SubscriptionPlan = 'decouverte' | 'croissance' | 'entreprise';
 export type BillingCycle = 'monthly' | 'annual';
 export type PaymentChannel =
+  | 'feexpay'
   | 'mtn_momo'
   | 'moov_money'
   | 'celtiis_cash'
-  | 'fedapay'
-  | 'kkiapay'
   | 'bank_transfer'
   | 'manual';
 export type SubscriptionPaymentStatus = 'pending_validation' | 'paid' | 'rejected' | 'cancelled';
@@ -320,7 +319,7 @@ export interface SubscriptionPayment {
   billing_cycle: BillingCycle;
   amount: number;
   currency: string;
-  payment_channel: PaymentChannel;
+  payment_channel: PaymentChannel | string;
   provider_reference: string;
   status: SubscriptionPaymentStatus;
   notes: string;
@@ -336,8 +335,8 @@ export interface BillingGatewayInfo {
   id: PaymentChannel;
   label: string;
   region: string;
-  mode: 'ready_for_api';
-  liveAutomated: false;
+  mode: 'ready_for_api' | 'sandbox_api' | 'live_api';
+  liveAutomated: boolean;
   description: string;
 }
 
@@ -364,6 +363,7 @@ export interface BillingSubscriptionInfo {
   };
   pricing: Record<SubscriptionPlan, { label: string; monthly: number; annual: number; currency: string }>;
   gateways: BillingGatewayInfo[];
+  feexpay?: { configured: boolean; mode: 'sandbox' | 'live' };
   payments: SubscriptionPayment[];
 }
 
@@ -443,6 +443,7 @@ export interface SuperAdminOverview {
     pendingPaymentRequests: number;
     verifiedBillingRevenue: number;
   };
+  feexpay?: { configured: boolean; mode: 'sandbox' | 'live' };
   organizations: OrganizationSummary[];
   messages: ContactLead[];
   subscriptionPayments: SubscriptionPayment[];

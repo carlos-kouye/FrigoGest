@@ -88,7 +88,7 @@ export function signToken(user: { id: number; email: string; role: UserRole; sto
     role: user.role,
     storeId: user.store_id,
     orgId: user.organization_id,
-    exp: Date.now() + 1000 * 60 * 60 * 12, // 12h
+    exp: Date.now() + 1000 * 60 * 60 * 12,
     jti: crypto.randomBytes(12).toString('hex'),
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -129,7 +129,7 @@ export function signSuperAdminToken(email: string, fullName: string): string {
     scope: 'super_admin',
     email,
     fullName,
-    exp: Date.now() + 1000 * 60 * 60 * 8, // 8h
+    exp: Date.now() + 1000 * 60 * 60 * 8,
     jti: crypto.randomBytes(12).toString('hex'),
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -194,84 +194,87 @@ export interface AuthedRequest extends Request {
   authToken?: string;
 }
 
-export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentification requise.' });
-    return;
-  }
-  const token = authHeader.slice(7).trim();
-  const payload = verifyToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Session expirée ou invalide.' });
-    return;
-  }
-
-  const row = db
-    .prepare('SELECT id, organization_id, store_id, full_name, email, role, permissions, is_active FROM users WHERE id = ?')
-    .get(payload.uid) as
-    | {
-        id: number;
-        organization_id: number;
-        store_id: number;
-        full_name: string;
-        email: string;
-        role: UserRole;
-        permissions: string;
-        is_active: number;
-      }
-    | undefined;
-
-  if (!row || row.is_active !== 1) {
-    res.status(401).json({ error: 'Compte utilisateur inactif ou introuvable.' });
-    return;
-  }
-
-  const orgRow = db
-    .prepare('SELECT status, plan, onboarding_completed FROM organizations WHERE id = ?')
-    .get(row.organization_id) as
-    | { status: string; plan: 'decouverte' | 'croissance' | 'entreprise'; onboarding_completed: number }
-    | undefined;
-  if (orgRow && orgRow.status === 'suspended') {
-    res.status(403).json({ error: 'L’accès de votre espace commercial est temporairement suspendu par l’administration FrigoGest.' });
-    return;
-  }
-
-  let parsedPermissions: Permission[];
+export async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   try {
-    const arr = JSON.parse(row.permissions);
-    parsedPermissions = Array.isArray(arr) && arr.length > 0 ? arr : DEFAULT_ROLE_PERMISSIONS[row.role];
-  } catch {
-    parsedPermissions = DEFAULT_ROLE_PERMISSIONS[row.role];
-  }
-
-  // Multi-store scoping: admins can switch store ONLY within their own organization
-  let activeStoreId = row.store_id;
-  const requestedStoreHeader = req.headers['x-store-id'];
-  if (row.role === 'admin' && typeof requestedStoreHeader === 'string' && /^\d+$/.test(requestedStoreHeader)) {
-    const reqStoreId = Number(requestedStoreHeader);
-    const exists = db
-      .prepare('SELECT id FROM stores WHERE id = ? AND organization_id = ?')
-      .get(reqStoreId, row.organization_id);
-    if (exists) {
-      activeStoreId = reqStoreId;
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Authentification requise.' });
+      return;
     }
-  }
+    const token = authHeader.slice(7).trim();
+    const payload = verifyToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Session expirée ou invalide.' });
+      return;
+    }
 
-  req.user = {
-    id: row.id,
-    organization_id: row.organization_id,
-    store_id: row.store_id,
-    activeStoreId,
-    full_name: row.full_name,
-    email: row.email,
-    role: row.role,
-    permissions: parsedPermissions,
-    plan: orgRow?.plan ?? 'decouverte',
-    onboarding_completed: orgRow?.onboarding_completed ?? 0,
-  };
-  req.authToken = token;
-  next();
+    const row = await db.get<{
+      id: number;
+      organization_id: number;
+      store_id: number;
+      full_name: string;
+      email: string;
+      role: UserRole;
+      permissions: string;
+      is_active: number;
+    }>(
+      'SELECT id, organization_id, store_id, full_name, email, role, permissions, is_active FROM users WHERE id = ?',
+      payload.uid
+    );
+
+    if (!row || row.is_active !== 1) {
+      res.status(401).json({ error: 'Compte utilisateur inactif ou introuvable.' });
+      return;
+    }
+
+    const orgRow = await db.get<{
+      status: string;
+      plan: 'decouverte' | 'croissance' | 'entreprise';
+      onboarding_completed: number;
+    }>('SELECT status, plan, onboarding_completed FROM organizations WHERE id = ?', row.organization_id);
+
+    if (orgRow && orgRow.status === 'suspended') {
+      res.status(403).json({
+        error: 'L’accès de votre espace commercial est temporairement suspendu par l’administration FrigoGest.',
+      });
+      return;
+    }
+
+    let parsedPermissions: Permission[];
+    try {
+      const arr = JSON.parse(row.permissions);
+      parsedPermissions = Array.isArray(arr) && arr.length > 0 ? arr : DEFAULT_ROLE_PERMISSIONS[row.role];
+    } catch {
+      parsedPermissions = DEFAULT_ROLE_PERMISSIONS[row.role];
+    }
+
+    let activeStoreId = row.store_id;
+    const requestedStoreHeader = req.headers['x-store-id'];
+    if (row.role === 'admin' && typeof requestedStoreHeader === 'string' && /^\d+$/.test(requestedStoreHeader)) {
+      const reqStoreId = Number(requestedStoreHeader);
+      const exists = await db.get('SELECT id FROM stores WHERE id = ? AND organization_id = ?', reqStoreId, row.organization_id);
+      if (exists) {
+        activeStoreId = reqStoreId;
+      }
+    }
+
+    req.user = {
+      id: row.id,
+      organization_id: row.organization_id,
+      store_id: row.store_id,
+      activeStoreId,
+      full_name: row.full_name,
+      email: row.email,
+      role: row.role,
+      permissions: parsedPermissions,
+      plan: orgRow?.plan ?? 'decouverte',
+      onboarding_completed: orgRow?.onboarding_completed ?? 0,
+    };
+    req.authToken = token;
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 export interface SuperAdminRequest extends Request {
@@ -310,15 +313,16 @@ export function requirePermission(perm: Permission) {
   };
 }
 
-export function logAudit(
+export async function logAudit(
   storeId: number,
   user: { id?: number; full_name?: string } | undefined,
   action: string,
   entityType: string,
   entityId: string | number,
   details: string
-): void {
-  db.prepare(
-    'INSERT INTO audit_logs (store_id, user_id, user_name, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(storeId, user?.id ?? null, user?.full_name ?? 'Système', action, entityType, String(entityId), details);
+): Promise<void> {
+  await db.run(
+    'INSERT INTO audit_logs (store_id, user_id, user_name, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    storeId, user?.id ?? null, user?.full_name ?? 'Système', action, entityType, String(entityId), details
+  );
 }

@@ -2,26 +2,26 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  ArrowUpRight,
   Building2,
   CalendarPlus,
   CheckCircle2,
   Clock,
   CreditCard,
   Download,
-  Eye,
-  Filter,
   Inbox,
   KeyRound,
+  LayoutDashboard,
   Lock,
   LogOut,
   Mail,
+  Menu,
   Phone,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Store as StoreIcon,
   Trash2,
   Users,
@@ -52,10 +52,18 @@ interface OwnerStatus {
   ownerEmail: string | null;
 }
 
+type AdminView = 'overview' | 'orgs' | 'payments' | 'leads';
+
 const PLAN_LABELS: Record<SubscriptionPlan, string> = {
-  decouverte: 'Découverte (Gratuit)',
-  croissance: 'Croissance (15 000 FCFA)',
-  entreprise: 'Entreprise (35 000 FCFA)',
+  decouverte: 'Découverte',
+  croissance: 'Croissance',
+  entreprise: 'Entreprise',
+};
+
+const PLAN_PRICES: Record<SubscriptionPlan, string> = {
+  decouverte: 'Gratuit',
+  croissance: '15 000 FCFA/mois',
+  entreprise: '35 000 FCFA/mois',
 };
 
 const LEAD_STATUS_LABELS: Record<ContactLead['status'], string> = {
@@ -64,12 +72,11 @@ const LEAD_STATUS_LABELS: Record<ContactLead['status'], string> = {
   replied: 'Répondu',
 };
 
-const CHANNEL_LABELS: Record<PaymentChannel, string> = {
+const CHANNEL_LABELS: Record<string, string> = {
+  feexpay: 'FeexPay (Auto)',
   mtn_momo: 'MTN MoMo',
   moov_money: 'Moov Money',
   celtiis_cash: 'Celtiis Cash',
-  fedapay: 'Fedapay',
-  kkiapay: 'Kkiapay',
   bank_transfer: 'Virement bancaire',
   manual: 'Validation manuelle',
 };
@@ -116,7 +123,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     ownerEmail: null,
   });
 
-  // Claim & Login form state
+  // Auth form state
   const [fullName, setFullName] = useState('Propriétaire FrigoGest');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -124,31 +131,31 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  // Dashboard state
+  // Workspace navigation & state
   const [overview, setOverview] = useState<SuperAdminOverview | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState('');
-  const [feedback, setFeedback] = useState('');
-  const [activeTab, setActiveTab] = useState<'orgs' | 'payments' | 'leads'>('orgs');
-  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const [activeView, setActiveView] = useState<AdminView>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // Organization Filters (Right-Hand Control Panel)
+  // Organizations filter bar
   const [searchQuery, setSearchQuery] = useState('');
   const [planFilter, setPlanFilter] = useState<'all' | SubscriptionPlan>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'suspended'>('all');
   const [activityFilter, setActivityFilter] = useState<'all' | 'active_sales' | 'inactive_zero' | 'expiring'>('all');
   const [sortBy, setSortBy] = useState<'newest' | 'sales_desc' | 'revenue_desc' | 'name_asc'>('newest');
 
-  // Payment Filters
+  // Payments filter bar
   const [paymentSearch, setPaymentSearch] = useState('');
-  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | SubscriptionPaymentStatus>('all');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | SubscriptionPaymentStatus>('pending_validation');
   const [paymentChannelFilter, setPaymentChannelFilter] = useState<'all' | PaymentChannel>('all');
 
-  // Leads Filters
+  // Leads inbox
   const [leadSearch, setLeadSearch] = useState('');
   const [leadStatusFilter, setLeadStatusFilter] = useState<'all' | ContactLead['status']>('all');
+  const [selectedLeadId, setSelectedLeadId] = useState<number | null>(null);
 
-  // Organization Inspector & Actions
+  // Slide-over Inspector & actions
   const [selectedOrgId, setSelectedOrgId] = useState<number | null>(null);
   const [orgDetail, setOrgDetail] = useState<OrganizationDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -212,6 +219,9 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     try {
       const data = await ownerFetch<SuperAdminOverview>('/super-admin/overview');
       setOverview(data);
+      if (data.messages.length > 0) {
+        setSelectedLeadId((prev) => prev ?? data.messages[0].id);
+      }
     } catch (err) {
       setDataError(err instanceof Error ? err.message : 'Erreur lors du chargement.');
     } finally {
@@ -222,6 +232,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
   const loadOrgDetail = useCallback(
     async (orgId: number) => {
       setSelectedOrgId(orgId);
+      setPendingDeleteOrgId(null);
       setDetailLoading(true);
       setResetUserId(null);
       setResetPasswordValue('');
@@ -256,9 +267,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
         body: JSON.stringify({ fullName, email, password }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error((json as { error?: string }).error || 'Initialisation impossible.');
-      }
+      if (!res.ok) throw new Error((json as { error?: string }).error || 'Initialisation impossible.');
       const data = json as { token: string; owner: { email: string; fullName: string } };
       setToken(data.token);
       setOwner(data.owner);
@@ -282,9 +291,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
         body: JSON.stringify({ email, password }),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error((json as { error?: string }).error || 'Connexion refusée.');
-      }
+      if (!res.ok) throw new Error((json as { error?: string }).error || 'Connexion refusée.');
       const data = json as { token: string; owner: { email: string; fullName: string } };
       setToken(data.token);
       setOwner(data.owner);
@@ -322,26 +329,22 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     }
   ) {
     setBusyOrgId(org.id);
-    setFeedback('');
-    setDataError('');
     try {
       await ownerFetch(`/super-admin/organizations/${org.id}`, {
         method: 'PATCH',
         body: JSON.stringify(patch),
       });
-      const msg = patch.extend_days
-        ? `Abonnement de « ${org.name} » prolongé de ${patch.extend_days} jours.`
-        : `Commerce « ${org.name} » mis à jour.`;
-      setFeedback(msg);
-      toast.success(msg);
+      toast.success(
+        patch.extend_days
+          ? `Abonnement de « ${org.name} » prolongé de ${patch.extend_days} jours.`
+          : `Commerce « ${org.name} » mis à jour.`
+      );
       await loadOverview();
       if (selectedOrgId === org.id) {
         await loadOrgDetail(org.id);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Mise à jour impossible.';
-      setDataError(msg);
-      toast.error(msg);
+      toast.error(err instanceof Error ? err.message : 'Mise à jour impossible.');
     } finally {
       setBusyOrgId(null);
     }
@@ -349,25 +352,15 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
 
   async function handleDeleteOrganization(org: OrganizationSummary) {
     setBusyOrgId(org.id);
-    setFeedback('');
-    setDataError('');
     try {
-      await ownerFetch(`/super-admin/organizations/${org.id}`, {
-        method: 'DELETE',
-      });
+      await ownerFetch(`/super-admin/organizations/${org.id}`, { method: 'DELETE' });
       setPendingDeleteOrgId(null);
-      if (selectedOrgId === org.id) {
-        setSelectedOrgId(null);
-        setOrgDetail(null);
-      }
-      const msg = `Commerce « ${org.name} » et toutes ses données supprimés définitivement.`;
-      setFeedback(msg);
-      toast.success(msg);
+      setSelectedOrgId(null);
+      setOrgDetail(null);
+      toast.success(`Commerce « ${org.name} » supprimé définitivement.`);
       await loadOverview();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Suppression impossible.';
-      setDataError(msg);
-      toast.error(msg);
+      toast.error(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
       setBusyOrgId(null);
     }
@@ -393,24 +386,38 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
 
   async function handlePaymentAction(paymentId: number, action: 'approve' | 'reject') {
     setBusyPaymentId(paymentId);
-    setFeedback('');
-    setDataError('');
     try {
       await ownerFetch(`/super-admin/subscription-payments/${paymentId}`, {
         method: 'PATCH',
         body: JSON.stringify({ action }),
       });
-      const msg =
+      toast.success(
         action === 'approve'
-          ? 'Paiement validé et abonnement activé pour le commerce.'
-          : 'Demande de paiement marquée comme rejetée.';
-      setFeedback(msg);
-      toast.success(msg);
+          ? 'Paiement validé et formule activée pour le commerce.'
+          : 'Demande marquée comme rejetée.'
+      );
       await loadOverview();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Validation impossible.';
-      setDataError(msg);
-      toast.error(msg);
+      toast.error(err instanceof Error ? err.message : 'Validation impossible.');
+    } finally {
+      setBusyPaymentId(null);
+    }
+  }
+
+  async function handleVerifyFeexPayPayment(paymentId: number) {
+    setBusyPaymentId(paymentId);
+    try {
+      const res = await ownerFetch<{ remoteStatus: string }>(`/super-admin/subscription-payments/${paymentId}/verify-feexpay`, {
+        method: 'POST',
+      });
+      if (res.remoteStatus === 'SUCCESSFUL' || res.remoteStatus === 'SUCCESS' || res.remoteStatus === 'PAID') {
+        toast.success('Paiement confirmé via FeexPay et formule activée !');
+      } else {
+        toast.info(`Statut FeexPay actuel : ${res.remoteStatus}`);
+      }
+      await loadOverview();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Impossible de joindre FeexPay.');
     } finally {
       setBusyPaymentId(null);
     }
@@ -418,7 +425,6 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
 
   async function handleUpdateLeadStatus(leadId: number, nextStatus: ContactLead['status']) {
     setBusyLeadId(leadId);
-    setFeedback('');
     try {
       await ownerFetch(`/super-admin/messages/${leadId}`, {
         method: 'PATCH',
@@ -427,9 +433,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
       toast.success('Statut du message mis à jour.');
       await loadOverview();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Mise à jour impossible.';
-      setDataError(msg);
-      toast.error(msg);
+      toast.error(err instanceof Error ? err.message : 'Mise à jour impossible.');
     } finally {
       setBusyLeadId(null);
     }
@@ -437,17 +441,14 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
 
   async function handleDeleteLead(leadId: number) {
     setBusyLeadId(leadId);
-    setFeedback('');
     try {
       await ownerFetch(`/super-admin/messages/${leadId}`, { method: 'DELETE' });
       setPendingDeleteLeadId(null);
-      setFeedback('Message supprimé.');
+      if (selectedLeadId === leadId) setSelectedLeadId(null);
       toast.success('Message supprimé.');
       await loadOverview();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Suppression impossible.';
-      setDataError(msg);
-      toast.error(msg);
+      toast.error(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
       setBusyLeadId(null);
     }
@@ -509,46 +510,24 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     });
   }, [overview, leadSearch, leadStatusFilter]);
 
-  function resetAllFilters() {
-    setSearchQuery('');
-    setPlanFilter('all');
-    setStatusFilter('all');
-    setActivityFilter('all');
-    setSortBy('newest');
-    setPaymentSearch('');
-    setPaymentStatusFilter('all');
-    setPaymentChannelFilter('all');
-    setLeadSearch('');
-    setLeadStatusFilter('all');
-  }
+  const activeLead = useMemo(() => {
+    if (filteredLeads.length === 0) return null;
+    return filteredLeads.find((l) => l.id === selectedLeadId) ?? filteredLeads[0];
+  }, [filteredLeads, selectedLeadId]);
+
+  const pendingPayments = useMemo(
+    () => (overview?.subscriptionPayments ?? []).filter((p) => p.status === 'pending_validation'),
+    [overview]
+  );
+
+  const expiringOrgs = useMemo(
+    () => (overview?.organizations ?? []).filter((o) => isExpiringOrExpired(o.plan_expires_at)),
+    [overview]
+  );
 
   function handleExportCurrentCsv() {
     if (!overview) return;
-    if (activeTab === 'orgs') {
-      exportCsvFile(
-        `FrigoGest_Commerces_${new Date().toISOString().slice(0, 10)}.csv`,
-        ['ID', 'Commerce', 'Responsable', 'Email', 'Téléphone', 'Plan', 'Statut', 'Dépôts', 'Utilisateurs', 'Articles', 'Ventes', 'CA Total', 'Créé le', 'Expiration'],
-        filteredOrgs.map((o) => [
-          o.id,
-          o.name,
-          o.owner_name ?? '',
-          o.owner_email ?? '',
-          o.owner_phone ?? '',
-          o.plan,
-          o.status,
-          o.stores_count,
-          o.users_count,
-          o.products_count,
-          o.sales_count,
-          Math.round(o.revenue_total ?? 0),
-          o.created_at,
-          o.plan_expires_at ?? '',
-        ])
-      );
-      toast.success('Export CSV des commerces téléchargé.');
-      return;
-    }
-    if (activeTab === 'payments') {
+    if (activeView === 'payments') {
       exportCsvFile(
         `FrigoGest_Paiements_${new Date().toISOString().slice(0, 10)}.csv`,
         ['ID', 'Commerce', 'Email', 'Plan', 'Cycle', 'Canal', 'Référence', 'Montant', 'Statut', 'Date'],
@@ -568,28 +547,44 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
       toast.success('Export CSV des paiements téléchargé.');
       return;
     }
+    if (activeView === 'leads') {
+      exportCsvFile(
+        `FrigoGest_Messages_${new Date().toISOString().slice(0, 10)}.csv`,
+        ['ID', 'Nom', 'Commerce', 'Email', 'Téléphone', 'Statut', 'Date', 'Message'],
+        filteredLeads.map((l) => [l.id, l.full_name, l.business_name, l.email, l.phone, l.status, l.created_at, l.message])
+      );
+      toast.success('Export CSV des messages téléchargé.');
+      return;
+    }
     exportCsvFile(
-      `FrigoGest_Messages_${new Date().toISOString().slice(0, 10)}.csv`,
-      ['ID', 'Nom', 'Commerce', 'Email', 'Téléphone', 'Statut', 'Date', 'Message'],
-      filteredLeads.map((l) => [
-        l.id,
-        l.full_name,
-        l.business_name,
-        l.email,
-        l.phone,
-        l.status,
-        l.created_at,
-        l.message,
+      `FrigoGest_Commerces_${new Date().toISOString().slice(0, 10)}.csv`,
+      ['ID', 'Commerce', 'Responsable', 'Email', 'Téléphone', 'Plan', 'Statut', 'Dépôts', 'Utilisateurs', 'Ventes', 'CA Total', 'Expiration'],
+      filteredOrgs.map((o) => [
+        o.id,
+        o.name,
+        o.owner_name ?? '',
+        o.owner_email ?? '',
+        o.owner_phone ?? '',
+        o.plan,
+        o.status,
+        o.stores_count,
+        o.users_count,
+        o.sales_count,
+        Math.round(o.revenue_total ?? 0),
+        o.plan_expires_at ?? '',
       ])
     );
-    toast.success('Export CSV des messages téléchargé.');
+    toast.success('Export CSV des commerces téléchargé.');
   }
 
+  // ============================================================================
+  // AUTH GATE (LOGIN OR FIRST OWNER CLAIM)
+  // ============================================================================
   if (!token) {
     const needsFirstClaim = !status.claimed && !status.envPasscodeConfigured;
 
     return (
-      <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#050E1B] text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-10 transition-colors duration-200">
+      <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#050E1B] text-slate-900 dark:text-slate-100 flex flex-col justify-center px-4 py-10">
         <div className="max-w-md w-full mx-auto">
           <div className="mb-6 flex items-center justify-between gap-4">
             <button
@@ -603,7 +598,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
             <ThemeToggle />
           </div>
 
-          <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-2xl p-8 shadow-xl shadow-slate-950/10">
+          <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 shadow-lg shadow-slate-950/5">
             <div className="mb-6">
               <div className="flex items-center justify-between gap-3">
                 <FrigoGestLogo />
@@ -617,21 +612,19 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                   ? 'Vérification...'
                   : needsFirstClaim
                   ? 'Initialiser votre Console Propriétaire'
-                  : 'Accès Propriétaire Plateforme'}
+                  : 'Accès Console SaaS FrigoGest'}
               </h1>
               <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
                 {needsFirstClaim
-                  ? 'Créez l’unique compte propriétaire pour superviser les poissonneries inscrites, gérer leurs abonnements et consulter les messages.'
+                  ? 'Créez l’unique compte propriétaire pour superviser les poissonneries inscrites, gérer leurs abonnements et suivre les paiements.'
                   : status.envPasscodeConfigured
                   ? 'Entrez votre clé propriétaire configurée côté serveur.'
-                  : 'Connectez-vous pour piloter vos commerces clients et vos abonnements.'}
+                  : 'Connectez-vous pour piloter vos clients, abonnements FeexPay et demandes.'}
               </p>
             </div>
 
             {statusLoading ? (
-              <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                Chargement de la console...
-              </div>
+              <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">Chargement de la console...</div>
             ) : needsFirstClaim ? (
               <form onSubmit={handleClaim} className="space-y-4">
                 <div>
@@ -644,7 +637,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
                 <div>
@@ -663,7 +656,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                 </div>
                 <div>
                   <label htmlFor="sa-pass" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Mot de passe propriétaire (8 caractères min.) *
+                    Mot de passe (8 caractères min.) *
                   </label>
                   <input
                     id="sa-pass"
@@ -673,7 +666,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
                 <div>
@@ -688,7 +681,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
 
@@ -701,7 +694,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B1F3A] dark:bg-sky-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-sky-500 transition-colors flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                  className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B1F3A] dark:bg-teal-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-teal-500 transition-colors flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4" />
                   <span>{authLoading ? 'Initialisation...' : 'Activer mon compte propriétaire'}</span>
@@ -736,7 +729,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    className="w-full px-3.5 py-2 text-sm bg-white dark:bg-[#081528] border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
 
@@ -749,7 +742,7 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B1F3A] dark:bg-sky-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-sky-500 transition-colors flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                  className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#0B1F3A] dark:bg-teal-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-teal-500 transition-colors flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
                 >
                   {status.envPasscodeConfigured ? <KeyRound className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                   <span>{authLoading ? 'Connexion...' : 'Accéder à la console'}</span>
@@ -762,890 +755,629 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     );
   }
 
+  // ============================================================================
+  // AUTHENTICATED CLEAN SAAS CONSOLE
+  // ============================================================================
   const stats = overview?.stats;
-  const inactiveOrgsCount = overview?.organizations.filter((o) => o.sales_count === 0).length ?? 0;
 
-  const renderRightFilterPanel = () => (
-    <div className="space-y-4">
-      {/* Right Panel Card 1: Context Filters */}
-      <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl p-4 shadow-xs space-y-4">
-        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-            <h2 className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
-              Panneau de filtres
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={resetAllFilters}
-            className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300 cursor-pointer"
+  const navItems: {
+    id: AdminView;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+    badgeTone?: 'amber' | 'neutral';
+  }[] = [
+    { id: 'overview', label: 'Vue d’ensemble', icon: LayoutDashboard },
+    { id: 'orgs', label: 'Commerces & Clients', icon: Building2, badge: stats?.totalOrgs ?? 0, badgeTone: 'neutral' },
+    {
+      id: 'payments',
+      label: 'Paiements',
+      icon: CreditCard,
+      badge: stats?.pendingPaymentRequests ?? 0,
+      badgeTone: (stats?.pendingPaymentRequests ?? 0) > 0 ? 'amber' : 'neutral',
+    },
+    {
+      id: 'leads',
+      label: 'Messages Vitrine',
+      icon: Inbox,
+      badge: stats?.unreadLeads ?? 0,
+      badgeTone: (stats?.unreadLeads ?? 0) > 0 ? 'amber' : 'neutral',
+    },
+  ];
+
+  const viewMeta: Record<AdminView, { title: string; subtitle: string }> = {
+    overview: {
+      title: 'Vue d’ensemble de la plateforme',
+      subtitle: 'Indicateurs clés, paiements à valider et échéances prioritaires',
+    },
+    orgs: {
+      title: 'Commerces & Clients inscrits',
+      subtitle: 'Pilotez les formules, dépôts et comptes utilisateurs de chaque poissonnerie',
+    },
+    payments: {
+      title: 'Paiements & Abonnements',
+      subtitle: 'Vérification FeexPay automatique ou validation manuelle des transferts',
+    },
+    leads: {
+      title: 'Messages & Demandes Vitrine',
+      subtitle: 'Suivi commercial des prospects issus du site public',
+    },
+  };
+
+  const renderSidebarContent = (onNavigate?: () => void) => (
+    <div className="flex flex-col h-full bg-white dark:bg-[#081528] border-r border-slate-200 dark:border-slate-800">
+      <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800/80">
+        <FrigoGestLogo />
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Console Propriétaire</span>
+          <span
+            className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+              overview?.feexpay?.configured
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+            }`}
           >
-            <RotateCcw className="w-3 h-3" />
-            <span>Réinitialiser</span>
-          </button>
-        </div>
-
-        {activeTab === 'orgs' && (
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Recherche rapide
-              </label>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Commerce, gérant, email, tél..."
-                  className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Formule d’abonnement
-              </label>
-              <select
-                value={planFilter}
-                onChange={(e) => setPlanFilter(e.target.value as 'all' | SubscriptionPlan)}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="all">Tous les plans</option>
-                <option value="decouverte">Découverte (Gratuit)</option>
-                <option value="croissance">Croissance</option>
-                <option value="entreprise">Entreprise</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Statut du compte
-              </label>
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'suspended')}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="all">Tous les statuts</option>
-                <option value="active">Actifs uniquement</option>
-                <option value="suspended">Suspendus uniquement</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Activité & Échéance
-              </label>
-              <select
-                value={activityFilter}
-                onChange={(e) =>
-                  setActivityFilter(e.target.value as 'all' | 'active_sales' | 'inactive_zero' | 'expiring')
-                }
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="all">Toute activité</option>
-                <option value="active_sales">Avec ventes enregistrées</option>
-                <option value="inactive_zero">Inactifs (0 vente)</option>
-                <option value="expiring">Expirés ou &lt; 7 jours</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Trier par
-              </label>
-              <select
-                value={sortBy}
-                onChange={(e) =>
-                  setSortBy(e.target.value as 'newest' | 'sales_desc' | 'revenue_desc' | 'name_asc')
-                }
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="newest">Inscriptions récentes</option>
-                <option value="sales_desc">Volume de ventes</option>
-                <option value="revenue_desc">Chiffre d’affaires</option>
-                <option value="name_asc">Nom (A → Z)</option>
-              </select>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'payments' && (
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Rechercher un paiement
-              </label>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={paymentSearch}
-                  onChange={(e) => setPaymentSearch(e.target.value)}
-                  placeholder="Commerce, réf. MoMo..."
-                  className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Statut de validation
-              </label>
-              <select
-                value={paymentStatusFilter}
-                onChange={(e) => setPaymentStatusFilter(e.target.value as 'all' | SubscriptionPaymentStatus)}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="all">Tous les statuts</option>
-                <option value="pending_validation">En attente de validation</option>
-                <option value="paid">Validés & Payés</option>
-                <option value="rejected">Rejetés</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Canal Mobile Money / Banque
-              </label>
-              <select
-                value={paymentChannelFilter}
-                onChange={(e) => setPaymentChannelFilter(e.target.value as 'all' | PaymentChannel)}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="all">Tous les canaux</option>
-                {(Object.keys(CHANNEL_LABELS) as PaymentChannel[]).map((ch) => (
-                  <option key={ch} value={ch}>
-                    {CHANNEL_LABELS[ch]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'leads' && (
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Rechercher un message
-              </label>
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={leadSearch}
-                  onChange={(e) => setLeadSearch(e.target.value)}
-                  placeholder="Nom, commerce, email..."
-                  className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Statut du message
-              </label>
-              <select
-                value={leadStatusFilter}
-                onChange={(e) => setLeadStatusFilter(e.target.value as 'all' | ContactLead['status'])}
-                className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-              >
-                <option value="all">Tous les messages</option>
-                <option value="new">Nouveaux uniquement</option>
-                <option value="read">Lus</option>
-                <option value="replied">Répondus</option>
-              </select>
-            </div>
-          </div>
-        )}
-
-        {/* Quick Operator Shortcuts */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Raccourcis de gestion
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('orgs');
-              setActivityFilter('inactive_zero');
-              setStatusFilter('all');
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium bg-slate-50 dark:bg-[#081528] hover:bg-teal-50 dark:hover:bg-teal-950/50 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-          >
-            <span>Comptes inactifs (0 vente)</span>
-            <span className="font-mono font-bold text-[#F97316]">{inactiveOrgsCount}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('payments');
-              setPaymentStatusFilter('pending_validation');
-            }}
-            className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium bg-slate-50 dark:bg-[#081528] hover:bg-teal-50 dark:hover:bg-teal-950/50 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
-          >
-            <span>Paiements à valider</span>
-            <span className="font-mono font-bold text-teal-600 dark:text-teal-400">
-              {stats?.pendingPaymentRequests ?? 0}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportCurrentCsv}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold bg-[#0B1F3A] dark:bg-teal-600 hover:bg-[#132D52] dark:hover:bg-teal-500 text-white cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Exporter la vue en CSV</span>
-          </button>
+            {overview?.feexpay?.configured
+              ? `FeexPay ${overview.feexpay.mode === 'live' ? 'Live' : 'Sandbox'}`
+              : 'Mode Manuel'}
+          </span>
         </div>
       </div>
 
-      {/* Right Panel Card 2: Selected Commerce Inspector */}
-      {selectedOrgId && (
-        <div className="bg-white dark:bg-[#0B1C33] border-2 border-teal-500/40 rounded-xl p-4 shadow-sm space-y-3.5">
-          <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
-            <div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">
-                Fiche commerce
-              </span>
-              <h3 className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">
-                {orgDetail?.organization.name || 'Chargement...'}
-              </h3>
-            </div>
+      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeView === item.id;
+          return (
             <button
+              key={item.id}
               type="button"
               onClick={() => {
-                setSelectedOrgId(null);
-                setOrgDetail(null);
+                setActiveView(item.id);
+                onNavigate?.();
               }}
-              aria-label="Fermer la fiche"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#0B1F3A] text-white dark:bg-teal-600 dark:text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+              }`}
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          {detailLoading || !orgDetail ? (
-            <div className="py-6 text-center text-xs text-slate-500">Chargement des détails...</div>
-          ) : (
-            <div className="space-y-3.5 text-xs">
-              <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#081528] border border-slate-200/80 dark:border-slate-800 space-y-1">
-                <div className="font-semibold text-[#0B1F3A] dark:text-white">
-                  {orgDetail.organization.owner_name || 'Administrateur'}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400 break-all">
-                  {orgDetail.organization.owner_email || '—'}
-                </div>
-                {orgDetail.organization.owner_phone && (
-                  <div className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
-                    <Phone className="w-3 h-3 text-teal-600" />
-                    <span>{orgDetail.organization.owner_phone}</span>
-                  </div>
-                )}
-                <div className="pt-1 font-mono text-[11px] text-teal-700 dark:text-teal-300">
-                  CA cumulé : {formatMoney(orgDetail.organization.revenue_total ?? 0)}
-                </div>
-              </div>
-
-              {/* Quick Extension & Status Buttons */}
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busyOrgId === orgDetail.organization.id}
-                  onClick={() => handleUpdateOrganization(orgDetail.organization, { extend_days: 30 })}
-                  className="px-2.5 py-2 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:bg-teal-100"
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.badge !== undefined && item.badge > 0 && (
+                <span
+                  className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded-md tabular-nums ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : item.badgeTone === 'amber'
+                      ? 'bg-[#F97316]/15 text-[#EA580C] dark:text-[#FB923C]'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
                 >
-                  <CalendarPlus className="w-3.5 h-3.5" />
-                  <span>+30 jours</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busyOrgId === orgDetail.organization.id}
-                  onClick={() => handleUpdateOrganization(orgDetail.organization, { extend_days: 365 })}
-                  className="px-2.5 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:bg-sky-100"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" />
-                  <span>+1 an</span>
-                </button>
-              </div>
-
-              {/* Stores */}
-              <div>
-                <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                  Points de vente ({orgDetail.stores.length})
-                </div>
-                <div className="space-y-1">
-                  {orgDetail.stores.map((s) => (
-                    <div key={s.id} className="px-2.5 py-1.5 rounded bg-slate-50 dark:bg-[#081528] border border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2">
-                      <span className="truncate font-medium">{s.name}</span>
-                      <span className="font-mono text-[10px] text-slate-400">{s.code}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Team & Password Reset */}
-              <div>
-                <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                  Comptes utilisateurs ({orgDetail.users.length})
-                </div>
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
-                  {orgDetail.users.map((u) => (
-                    <div key={u.id} className="p-2 rounded bg-slate-50 dark:bg-[#081528] border border-slate-200/70 dark:border-slate-800 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">{u.full_name}</div>
-                          <div className="text-[10px] text-slate-500 truncate">{u.email} · {u.role}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetUserId(resetUserId === u.id ? null : u.id);
-                            setResetPasswordValue('');
-                          }}
-                          className="px-2 py-1 text-[10px] font-semibold rounded bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-700 hover:border-teal-400 cursor-pointer shrink-0"
-                        >
-                          Clé / MDP
-                        </button>
-                      </div>
-                      {resetUserId === u.id && (
-                        <div className="flex items-center gap-1.5 pt-1">
-                          <input
-                            type="text"
-                            value={resetPasswordValue}
-                            onChange={(e) => setResetPasswordValue(e.target.value)}
-                            placeholder="Nouveau MDP (6+ car.)"
-                            className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white dark:bg-[#0B1C33] border border-slate-300 dark:border-slate-700 rounded"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleResetUserPassword(u.id)}
-                            className="px-2 py-1 text-[11px] font-semibold bg-teal-600 text-white rounded cursor-pointer"
-                          >
-                            OK
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Recent Audit Logs */}
-              {orgDetail.recentLogs.length > 0 && (
-                <div>
-                  <div className="font-semibold text-slate-700 dark:text-slate-200 mb-1 inline-flex items-center gap-1">
-                    <Activity className="w-3.5 h-3.5 text-teal-600" />
-                    <span>Dernières actions ({orgDetail.recentLogs.length})</span>
-                  </div>
-                  <div className="space-y-1 max-h-36 overflow-y-auto text-[11px]">
-                    {orgDetail.recentLogs.slice(0, 6).map((log) => (
-                      <div key={log.id} className="px-2 py-1 rounded bg-slate-50 dark:bg-[#081528] border border-slate-200/60 dark:border-slate-800">
-                        <div className="font-medium text-slate-700 dark:text-slate-200 truncate">
-                          {log.action} · {log.user_name}
-                        </div>
-                        <div className="text-[10px] text-slate-400 truncate">{log.details || formatDate(log.created_at)}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                  {item.badge}
+                </span>
               )}
-            </div>
-          )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="p-4 border-t border-slate-100 dark:border-slate-800/80 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">{owner?.fullName || 'Propriétaire'}</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{owner?.email}</div>
+          </div>
+          <ThemeToggle />
         </div>
-      )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onBackToVitrine}
+            className="px-2.5 py-2 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Vitrine</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-2.5 py-2 rounded-lg text-xs font-medium bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950/70 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sortir</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#060E1B] text-slate-900 dark:text-slate-100 transition-colors duration-200">
-      {/* Header */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#091526]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#050E1B] text-slate-900 dark:text-slate-100 flex">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{renderSidebarContent()}</aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/50" onClick={() => setMobileNavOpen(false)} />
+          <div className="relative w-72 max-w-[85vw] h-full z-10">{renderSidebarContent(() => setMobileNavOpen(false))}</div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Clean Sticky Header */}
+        <header className="sticky top-0 z-20 bg-white/95 dark:bg-[#081528]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <FrigoGestLogo />
-            <span className="hidden sm:inline-block text-[11px] font-semibold uppercase tracking-wider px-2.5 py-1 rounded-md bg-teal-50 dark:bg-teal-950 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
-              Console Propriétaire
-            </span>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Ouvrir le menu"
+              className="lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="font-display text-lg sm:text-xl font-bold text-[#0B1F3A] dark:text-white truncate">
+                {viewMeta[activeView].title}
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                {viewMeta[activeView].subtitle}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5">
-            <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400">
-              {owner?.fullName} ({owner?.email})
-            </span>
-            <ThemeToggle />
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={loadOverview}
               disabled={dataLoading}
-              className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${dataLoading ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Actualiser</span>
             </button>
             <button
               type="button"
-              onClick={onBackToVitrine}
-              className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={handleExportCurrentCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#0B1F3A] dark:bg-teal-600 text-white hover:bg-[#132D52] dark:hover:bg-teal-500 cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Site vitrine</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="px-3 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 dark:hover:bg-red-950 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Déconnexion</span>
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Exporter CSV</span>
             </button>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        {/* Summary KPI Strip (8 balanced cards in 2 rows of 4 on desktop) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          {[
-            {
-              label: 'Commerces inscrits',
-              value: String(stats?.totalOrgs ?? 0),
-              sub: `${stats?.activeOrgs ?? 0} actifs · ${stats?.suspendedOrgs ?? 0} suspendus`,
-              icon: Building2,
-            },
-            {
-              label: 'Abonnements payants',
-              value: String(stats?.paidOrgs ?? 0),
-              sub: 'Croissance & Entreprise',
-              icon: ShieldCheck,
-            },
-            {
-              label: 'Paiements en attente',
-              value: String(stats?.pendingPaymentRequests ?? 0),
-              sub: 'Demandes à valider',
-              icon: Clock,
-              highlight: (stats?.pendingPaymentRequests ?? 0) > 0,
-            },
-            {
-              label: 'Revenus validés',
-              value: formatMoney(stats?.verifiedBillingRevenue ?? 0),
-              sub: 'Souscriptions encaissées',
-              icon: CreditCard,
-            },
-            {
-              label: 'Points de vente',
-              value: String(stats?.totalStores ?? 0),
-              sub: 'Boutiques & dépôts',
-              icon: StoreIcon,
-            },
-            {
-              label: 'Comptes utilisateurs',
-              value: String(stats?.totalUsers ?? 0),
-              sub: 'Gérants & équipes',
-              icon: Users,
-            },
-            {
-              label: 'Ventes globales',
-              value: String(stats?.totalSales ?? 0),
-              sub: `${stats?.totalProducts ?? 0} articles catalogués`,
-              icon: CheckCircle2,
-            },
-            {
-              label: 'Messages vitrine',
-              value: String(stats?.unreadLeads ?? 0),
-              sub: `${overview?.messages.length ?? 0} reçus au total`,
-              icon: Inbox,
-            },
-          ].map((kpi) => {
-            const Icon = kpi.icon;
-            return (
-              <div
-                key={kpi.label}
-                className={`bg-white dark:bg-[#0B1C33] border rounded-xl p-4 shadow-xs ${
-                  kpi.highlight
-                    ? 'border-[#F97316]/60 dark:border-[#F97316]/60'
-                    : 'border-slate-200 dark:border-sky-900/60'
-                }`}
-              >
-                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span className="truncate">{kpi.label}</span>
-                  <Icon className={`w-4 h-4 shrink-0 ${kpi.highlight ? 'text-[#F97316]' : 'text-teal-600 dark:text-teal-400'}`} />
+        {/* Main Workspace Body */}
+        <main className="flex-1 p-4 sm:p-8 max-w-6xl w-full mx-auto space-y-6">
+          {dataError && (
+            <div className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl px-4 py-3">
+              {dataError}
+            </div>
+          )}
+
+          {/* ================================================================ */}
+          {/* VIEW 1: VUE D'ENSEMBLE                                           */}
+          {/* ================================================================ */}
+          {activeView === 'overview' && (
+            <div className="space-y-6">
+              {/* 4 Crisp KPI Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>Commerces actifs</span>
+                    <Building2 className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+                  </div>
+                  <div className="mt-3 font-display text-2xl font-bold text-[#0B1F3A] dark:text-white tabular-nums">
+                    {stats?.activeOrgs ?? 0}
+                    <span className="ml-1.5 text-xs font-normal text-slate-400">/ {stats?.totalOrgs ?? 0} inscrits</span>
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {stats?.totalStores ?? 0} dépôts · {stats?.totalUsers ?? 0} comptes
+                  </div>
                 </div>
-                <div className="mt-2 font-mono text-xl sm:text-2xl font-bold text-[#0B1F3A] dark:text-white tabular-nums truncate">
-                  {kpi.value}
+
+                <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>Abonnements payants</span>
+                    <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  </div>
+                  <div className="mt-3 font-display text-2xl font-bold text-[#0B1F3A] dark:text-white tabular-nums">
+                    {stats?.paidOrgs ?? 0}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">Plans Croissance & Entreprise</div>
                 </div>
-                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {kpi.sub}
+
+                <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>Revenus abonnements</span>
+                    <CreditCard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div className="mt-3 font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    {formatMoney(stats?.verifiedBillingRevenue ?? 0)}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">Encaissements validés</div>
+                </div>
+
+                <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+                  <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                    <span>Actions en attente</span>
+                    <Clock className="w-4 h-4 text-[#F97316]" />
+                  </div>
+                  <div className="mt-3 font-display text-2xl font-bold text-[#F97316] tabular-nums">
+                    {(stats?.pendingPaymentRequests ?? 0) + (stats?.unreadLeads ?? 0)}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {stats?.pendingPaymentRequests ?? 0} paiements · {stats?.unreadLeads ?? 0} messages
+                  </div>
                 </div>
               </div>
-            );
-          })}
-        </div>
 
-        {(feedback || dataError) && (
-          <div
-            className={`px-4 py-2.5 rounded-lg text-sm border ${
-              dataError
-                ? 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
-                : 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
-            }`}
-          >
-            {dataError || feedback}
-          </div>
-        )}
-
-        {/* Section Tabs + Mobile Filter Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('orgs')}
-              className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
-                activeTab === 'orgs'
-                  ? 'bg-[#0B1F3A] dark:bg-[#0D9488] text-white'
-                  : 'bg-white dark:bg-[#0B1C33] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              Commerces ({filteredOrgs.length}/{overview?.organizations.length ?? 0})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('payments')}
-              className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer ${
-                activeTab === 'payments'
-                  ? 'bg-[#0B1F3A] dark:bg-[#0D9488] text-white'
-                  : 'bg-white dark:bg-[#0B1C33] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <CreditCard className="w-4 h-4" />
-              <span>Paiements ({filteredPayments.length})</span>
-              {(stats?.pendingPaymentRequests ?? 0) > 0 && (
-                <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold rounded bg-[#F97316] text-white tabular-nums">
-                  {stats?.pendingPaymentRequests}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('leads')}
-              className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer ${
-                activeTab === 'leads'
-                  ? 'bg-[#0B1F3A] dark:bg-[#0D9488] text-white'
-                  : 'bg-white dark:bg-[#0B1C33] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Mail className="w-4 h-4" />
-              <span>Messages ({filteredLeads.length})</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setMobileFilterOpen((v) => !v)}
-            className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-white cursor-pointer"
-          >
-            <Filter className="w-3.5 h-3.5 text-teal-600" />
-            <span>{mobileFilterOpen ? 'Masquer filtres' : 'Filtres & Actions'}</span>
-          </button>
-        </div>
-
-        {/* Mobile Collapsible Right Panel */}
-        {mobileFilterOpen && (
-          <div className="lg:hidden">
-            {renderRightFilterPanel()}
-          </div>
-        )}
-
-        {/* Main 2-Column Management Grid: Content Left (8/9 cols) + Persistent Right Filter & Inspector Panel (4/3 cols) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Main Workspace */}
-          <div className="lg:col-span-8 xl:col-span-9 min-w-0 space-y-4">
-            {/* Tab 1: Registered Businesses */}
-            {activeTab === 'orgs' && (
-              <>
-                {filteredOrgs.length === 0 ? (
-                  <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                    Aucun commerce ne correspond aux filtres sélectionnés.
+              {/* Action Queues */}
+              <div className="grid lg:grid-cols-2 gap-6">
+                {/* Pending Payments Queue */}
+                <section className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+                        Paiements en attente ({pendingPayments.length})
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">À vérifier via FeexPay ou valider manuellement</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('payments')}
+                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Voir tout</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                ) : (
-                  <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl overflow-hidden shadow-xs">
-                    {/* Mobile organization cards */}
-                    <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
-                      {filteredOrgs.map((org) => {
-                        const isBusy = busyOrgId === org.id;
-                        const isSuspended = org.status === 'suspended';
-                        const confirmingDelete = pendingDeleteOrgId === org.id;
-                        return (
-                          <div key={org.id} className="p-4 space-y-3 text-xs">
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <div className="font-semibold text-sm text-[#0B1F3A] dark:text-white">{org.name}</div>
-                                <div className="text-slate-500 dark:text-slate-400">
-                                  {org.owner_name ?? 'Admin'} · {org.owner_email ?? '—'}
-                                </div>
+
+                  {pendingPayments.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      Aucun paiement en attente pour le moment.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {pendingPayments.slice(0, 5).map((p) => (
+                        <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {p.organization_name || `Org #${p.organization_id}`}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              {PLAN_LABELS[p.plan]} ({p.billing_cycle === 'annual' ? 'Annuel' : 'Mensuel'}) ·{' '}
+                              {CHANNEL_LABELS[p.payment_channel] || p.payment_channel}
+                            </div>
+                            {p.provider_reference && (
+                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                Réf : {p.provider_reference}
                               </div>
-                              <span
-                                className={`inline-block font-semibold px-2 py-0.5 rounded-md ${
-                                  isSuspended
-                                    ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
-                                    : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
-                                }`}
-                              >
-                                {isSuspended ? 'Suspendu' : 'Actif'}
-                              </span>
-                            </div>
-
-                            <div className="font-mono text-slate-600 dark:text-slate-300 tabular-nums flex flex-wrap gap-x-3 gap-y-1">
-                              <span>{org.stores_count} dépôt(s)</span>
-                              <span>{org.users_count} util.</span>
-                              <span>{org.products_count} articles</span>
-                              <span>{org.sales_count} ventes</span>
-                            </div>
-
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              Cycle : {org.billing_cycle === 'annual' ? 'Annuel' : 'Mensuel'}
-                              {org.plan_expires_at ? ` · Expire le ${formatDate(org.plan_expires_at)}` : ''}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 pt-1">
-                              <select
-                                aria-label={`Plan de ${org.name}`}
-                                disabled={isBusy}
-                                value={org.plan}
-                                onChange={(e) =>
-                                  handleUpdateOrganization(org, {
-                                    plan: e.target.value as SubscriptionPlan,
-                                  })
-                                }
-                                className="flex-1 min-w-[140px] px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-                              >
-                                <option value="decouverte">{PLAN_LABELS.decouverte}</option>
-                                <option value="croissance">{PLAN_LABELS.croissance}</option>
-                                <option value="entreprise">{PLAN_LABELS.entreprise}</option>
-                              </select>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  loadOrgDetail(org.id);
-                                  setMobileFilterOpen(true);
-                                }}
-                                className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[#0B1F3A] dark:text-white inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>Détails</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  handleUpdateOrganization(org, {
-                                    status: isSuspended ? 'active' : 'suspended',
-                                  })
-                                }
-                                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
-                                  isSuspended
-                                    ? 'bg-emerald-600 text-white border-emerald-600'
-                                    : 'bg-white dark:bg-[#081528] text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900'
-                                }`}
-                              >
-                                {isSuspended ? 'Réactiver' : 'Suspendre'}
-                              </button>
-                            </div>
-
-                            {confirmingDelete ? (
-                              <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-medium text-red-700 dark:text-red-300">
-                                  Supprimer tout ce commerce ?
-                                </span>
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleDeleteOrganization(org)}
-                                    className="px-2.5 py-1 text-[11px] font-semibold text-white bg-red-600 rounded cursor-pointer"
-                                  >
-                                    Confirmer
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPendingDeleteOrgId(null)}
-                                    className="px-2 py-1 text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded cursor-pointer"
-                                  >
-                                    Annuler
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setPendingDeleteOrgId(org.id)}
-                                className="w-full py-1.5 text-[11px] font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg border border-red-200/70 dark:border-red-900/60 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Supprimer ce commerce</span>
-                              </button>
                             )}
                           </div>
-                        );
-                      })}
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono text-sm font-bold text-[#0B1F3A] dark:text-white tabular-nums mr-1">
+                              {formatMoney(p.amount)}
+                            </span>
+                            {p.payment_channel === 'feexpay' && p.provider_reference && (
+                              <button
+                                type="button"
+                                disabled={busyPaymentId === p.id}
+                                onClick={() => handleVerifyFeexPayPayment(p.id)}
+                                className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 cursor-pointer disabled:opacity-50"
+                              >
+                                Vérifier API
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busyPaymentId === p.id}
+                              onClick={() => handlePaymentAction(p.id, 'approve')}
+                              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer disabled:opacity-50"
+                            >
+                              Valider
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Expiring Orgs & Recent Leads */}
+                <section className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+                        Échéances & Derniers messages
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        Renouvellements &lt; 7 jours et prospects récents
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('leads')}
+                      className="text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Messagerie</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {expiringOrgs.slice(0, 3).map((org) => (
+                      <div key={`exp-${org.id}`} className="p-4 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">{org.name}</div>
+                          <div className="text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                            Échéance : {formatDate(org.plan_expires_at)} ({PLAN_LABELS[org.plan]})
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveView('orgs');
+                            loadOrgDetail(org.id);
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Gérer
+                        </button>
+                      </div>
+                    ))}
+
+                    {(overview?.messages ?? []).slice(0, 4).map((lead) => (
+                      <div key={`lead-${lead.id}`} className="p-4 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                              {lead.full_name}
+                            </span>
+                            {lead.status === 'new' && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#F97316]/15 text-[#EA580C] dark:text-[#FB923C]">
+                                Nouveau
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">{lead.message}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedLeadId(lead.id);
+                            setActiveView('leads');
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                        >
+                          Lire
+                        </button>
+                      </div>
+                    ))}
+
+                    {expiringOrgs.length === 0 && (overview?.messages ?? []).length === 0 && (
+                      <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                        Tout est à jour sur la plateforme.
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+            </div>
+          )}
+
+          {/* ================================================================ */}
+          {/* VIEW 2: COMMERCES & CLIENTS                                      */}
+          {/* ================================================================ */}
+          {activeView === 'orgs' && (
+            <div className="space-y-4">
+              {/* Compact Horizontal Filter Bar */}
+              <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+                <div className="relative lg:col-span-2">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Rechercher commerce, gérant, email..."
+                    className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+
+                <select
+                  value={planFilter}
+                  onChange={(e) => setPlanFilter(e.target.value as 'all' | SubscriptionPlan)}
+                  className="px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="all">Tous les plans</option>
+                  <option value="decouverte">Découverte</option>
+                  <option value="croissance">Croissance</option>
+                  <option value="entreprise">Entreprise</option>
+                </select>
+
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'suspended')}
+                  className="px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="all">Tous statuts</option>
+                  <option value="active">Actifs</option>
+                  <option value="suspended">Suspendus</option>
+                </select>
+
+                <select
+                  value={activityFilter}
+                  onChange={(e) => setActivityFilter(e.target.value as typeof activityFilter)}
+                  className="px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
+                >
+                  <option value="all">Toute activité</option>
+                  <option value="active_sales">Avec ventes</option>
+                  <option value="inactive_zero">Inactifs (0 vente)</option>
+                  <option value="expiring">Échéance &lt; 7 jours</option>
+                </select>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+                    className="flex-1 px-2.5 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="newest">Plus récents</option>
+                    <option value="sales_desc">Nb ventes</option>
+                    <option value="revenue_desc">CA cumulé</option>
+                    <option value="name_asc">Nom A–Z</option>
+                  </select>
+                  <button
+                    type="button"
+                    title="Réinitialiser"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setPlanFilter('all');
+                      setStatusFilter('all');
+                      setActivityFilter('all');
+                      setSortBy('newest');
+                    }}
+                    className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Clean 5-Column Breathable Table */}
+              <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                {filteredOrgs.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Aucun commerce ne correspond à vos filtres.
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Cards */}
+                    <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {filteredOrgs.map((org) => (
+                        <div key={org.id} className="p-4 space-y-2.5 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-sm text-slate-900 dark:text-white truncate">{org.name}</div>
+                              <div className="text-slate-500 dark:text-slate-400 truncate">
+                                {org.owner_name || 'Gérant'} · {org.owner_email || '—'}
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold shrink-0 ${
+                                org.status === 'active'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                              }`}
+                            >
+                              {org.status === 'active' ? 'Actif' : 'Suspendu'}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-slate-600 dark:text-slate-300">
+                            <span>
+                              {PLAN_LABELS[org.plan]} · {org.sales_count} ventes
+                            </span>
+                            <span className="font-mono font-bold tabular-nums">{formatMoney(org.revenue_total ?? 0)}</span>
+                          </div>
+                          <div className="flex items-center justify-between pt-1">
+                            <span className="text-[11px] text-slate-400">
+                              Exp : {formatDate(org.plan_expires_at)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => loadOrgDetail(org.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] dark:bg-teal-600 text-white font-semibold cursor-pointer"
+                            >
+                              Gérer
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
 
-                    {/* Desktop table */}
+                    {/* Desktop 5-Column Table */}
                     <div className="hidden md:block overflow-x-auto">
-                      <table className="w-full text-left text-sm">
-                        <thead className="bg-slate-50 dark:bg-[#081528] text-xs uppercase text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 dark:bg-[#11223B] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                           <tr>
-                            <th className="px-4 py-3 font-semibold">Commerce & Responsable</th>
-                            <th className="px-4 py-3 font-semibold">Abonnement</th>
-                            <th className="px-4 py-3 font-semibold">Activité</th>
-                            <th className="px-4 py-3 font-semibold">Dates & Cycle</th>
-                            <th className="px-4 py-3 font-semibold">Statut</th>
-                            <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                            <th className="text-left px-5 py-3 font-semibold">Commerce & Gérant</th>
+                            <th className="text-left px-4 py-3 font-semibold">Formule</th>
+                            <th className="text-right px-4 py-3 font-semibold">Activité / CA</th>
+                            <th className="text-left px-4 py-3 font-semibold">Statut & Échéance</th>
+                            <th className="text-right px-5 py-3 font-semibold">Action</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                           {filteredOrgs.map((org) => {
-                            const isBusy = busyOrgId === org.id;
-                            const isSuspended = org.status === 'suspended';
-                            const isSelected = selectedOrgId === org.id;
-                            const confirmingDelete = pendingDeleteOrgId === org.id;
+                            const expiringSoon = isExpiringOrExpired(org.plan_expires_at);
                             return (
                               <tr
                                 key={org.id}
-                                className={`transition-colors ${
-                                  isSelected
-                                    ? 'bg-teal-50/70 dark:bg-teal-950/30'
-                                    : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/30'
-                                }`}
+                                className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
                               >
-                                <td className="px-4 py-3.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => loadOrgDetail(org.id)}
-                                    className="text-left group cursor-pointer"
-                                  >
-                                    <div className="font-semibold text-[#0B1F3A] dark:text-white group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
-                                      {org.name}
-                                    </div>
-                                    <div className="text-xs text-slate-500 dark:text-slate-400">
-                                      {org.owner_name ?? 'Admin'} · {org.owner_email ?? '—'}
-                                    </div>
-                                  </button>
-                                </td>
-                                <td className="px-4 py-3.5">
-                                  <select
-                                    aria-label={`Plan de ${org.name}`}
-                                    disabled={isBusy}
-                                    value={org.plan}
-                                    onChange={(e) =>
-                                      handleUpdateOrganization(org, {
-                                        plan: e.target.value as SubscriptionPlan,
-                                      })
-                                    }
-                                    className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-                                  >
-                                    <option value="decouverte">{PLAN_LABELS.decouverte}</option>
-                                    <option value="croissance">{PLAN_LABELS.croissance}</option>
-                                    <option value="entreprise">{PLAN_LABELS.entreprise}</option>
-                                  </select>
-                                </td>
-                                <td className="px-4 py-3.5 font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                                  <div>{org.stores_count} dépôt(s) · {org.users_count} util.</div>
-                                  <div className="text-slate-500 dark:text-slate-400">
-                                    {org.products_count} art. · {org.sales_count} ventes
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                  <div>Créé : {formatDate(org.created_at)}</div>
-                                  <div>
-                                    {org.billing_cycle === 'annual' ? 'Annuel' : 'Mensuel'}
-                                    {org.plan_expires_at ? ` · Exp: ${formatDate(org.plan_expires_at)}` : ''}
+                                <td className="px-5 py-3.5">
+                                  <div className="font-semibold text-sm text-[#0B1F3A] dark:text-white">{org.name}</div>
+                                  <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {org.owner_name || 'Administrateur'} · {org.owner_email || '—'}
                                   </div>
                                 </td>
                                 <td className="px-4 py-3.5">
                                   <span
-                                    className={`inline-block text-xs font-semibold px-2.5 py-1 rounded-md ${
-                                      isSuspended
-                                        ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
-                                        : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
+                                    className={`inline-block px-2.5 py-1 rounded-md font-semibold ${
+                                      org.plan === 'entreprise'
+                                        ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                                        : org.plan === 'croissance'
+                                        ? 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                                     }`}
                                   >
-                                    {isSuspended ? 'Suspendu' : 'Actif'}
+                                    {PLAN_LABELS[org.plan]}
                                   </span>
+                                  <div className="text-[11px] text-slate-400 mt-1">
+                                    {org.stores_count} dépôt(s) · {org.users_count} compte(s)
+                                  </div>
                                 </td>
-                                <td className="px-4 py-3.5 text-right">
-                                  {confirmingDelete ? (
-                                    <div className="inline-flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() => handleDeleteOrganization(org)}
-                                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer"
-                                      >
-                                        Confirmer
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setPendingDeleteOrgId(null)}
-                                        className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
-                                      >
-                                        Annuler
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <div className="inline-flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => loadOrgDetail(org.id)}
-                                        title="Voir la fiche complète"
-                                        className="p-1.5 text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-teal-50 hover:text-teal-700 dark:hover:bg-teal-950 dark:hover:text-teal-300 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
-                                      >
-                                        <Eye className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          handleUpdateOrganization(org, {
-                                            status: isSuspended ? 'active' : 'suspended',
-                                          })
-                                        }
-                                        className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                                          isSuspended
-                                            ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-500'
-                                            : 'bg-white dark:bg-[#081528] text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-900 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                                        }`}
-                                      >
-                                        {isSuspended ? (
-                                          <>
-                                            <CheckCircle2 className="w-3.5 h-3.5" />
-                                            <span>Réactiver</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <ShieldAlert className="w-3.5 h-3.5" />
-                                            <span>Suspendre</span>
-                                          </>
-                                        )}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() => setPendingDeleteOrgId(org.id)}
-                                        aria-label={`Supprimer ${org.name}`}
-                                        title="Supprimer ce commerce"
-                                        className="p-1.5 text-red-600 dark:text-red-400 bg-white dark:bg-[#081528] hover:bg-red-50 dark:hover:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  )}
+                                <td className="px-4 py-3.5 text-right font-mono tabular-nums">
+                                  <div className="font-bold text-slate-900 dark:text-white">
+                                    {formatMoney(org.revenue_total ?? 0)}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {org.sales_count} ventes · {org.products_count} art.
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3.5">
+                                  <div className="flex items-center gap-2">
+                                    <span
+                                      className={`px-2 py-0.5 rounded font-semibold ${
+                                        org.status === 'active'
+                                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                          : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                      }`}
+                                    >
+                                      {org.status === 'active' ? 'Actif' : 'Suspendu'}
+                                    </span>
+                                  </div>
+                                  <div
+                                    className={`text-[11px] mt-1 font-mono ${
+                                      expiringSoon ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {org.plan_expires_at ? `Exp : ${formatDate(org.plan_expires_at)}` : 'Sans expiration'}
+                                  </div>
+                                </td>
+                                <td className="px-5 py-3.5 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => loadOrgDetail(org.id)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#0B1F3A] dark:bg-teal-600 hover:bg-[#132D52] dark:hover:bg-teal-500 text-white font-semibold cursor-pointer"
+                                  >
+                                    Gérer
+                                  </button>
                                 </td>
                               </tr>
                             );
@@ -1653,284 +1385,609 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                         </tbody>
                       </table>
                     </div>
-                  </div>
+                  </>
                 )}
-              </>
-            )}
+              </div>
+            </div>
+          )}
 
-            {/* Tab 2: Subscription Payments & Approvals */}
-            {activeTab === 'payments' && (
-              <div className="space-y-4">
+          {/* ================================================================ */}
+          {/* VIEW 3: PAIEMENTS                                                */}
+          {/* ================================================================ */}
+          {activeView === 'payments' && (
+            <div className="space-y-4">
+              {/* Filter Tabs + Search + Channel */}
+              <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-[#081528] rounded-lg">
+                  {(
+                    [
+                      { id: 'pending_validation', label: `À valider (${pendingPayments.length})` },
+                      { id: 'all', label: 'Tous' },
+                      { id: 'paid', label: 'Validés' },
+                      { id: 'rejected', label: 'Rejetés' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setPaymentStatusFilter(t.id)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                        paymentStatusFilter === t.id
+                          ? 'bg-white dark:bg-[#0B1C33] text-[#0B1F3A] dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 flex-1 sm:flex-initial">
+                  <div className="relative flex-1 sm:w-56">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={paymentSearch}
+                      onChange={(e) => setPaymentSearch(e.target.value)}
+                      placeholder="Commerce ou référence..."
+                      className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                  </div>
+                  <select
+                    value={paymentChannelFilter}
+                    onChange={(e) => setPaymentChannelFilter(e.target.value as 'all' | PaymentChannel)}
+                    className="px-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <option value="all">Tous canaux</option>
+                    {Object.entries(CHANNEL_LABELS).map(([k, lbl]) => (
+                      <option key={k} value={k}>
+                        {lbl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 {filteredPayments.length === 0 ? (
-                  <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                    Aucune demande de paiement ne correspond aux filtres actuels.
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    Aucune transaction dans cette catégorie.
                   </div>
                 ) : (
-                  <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl overflow-hidden shadow-xs">
-                    {/* Mobile payment cards */}
-                    <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
-                      {filteredPayments.map((p) => {
-                        const isBusy = busyPaymentId === p.id;
-                        const isPending = p.status === 'pending_validation';
-                        return (
-                          <div key={p.id} className="p-4 space-y-2.5 text-xs">
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <div className="font-semibold text-sm text-[#0B1F3A] dark:text-white">
-                                  {p.organization_name || `Org #${p.organization_id}`}
-                                </div>
-                                <div className="text-slate-500 dark:text-slate-400">
-                                  {p.owner_email || p.created_by_name || '—'}
-                                </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-[#11223B] text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="text-left px-5 py-3 font-semibold">Date</th>
+                          <th className="text-left px-4 py-3 font-semibold">Commerce</th>
+                          <th className="text-left px-4 py-3 font-semibold">Formule</th>
+                          <th className="text-left px-4 py-3 font-semibold">Canal & Référence</th>
+                          <th className="text-right px-4 py-3 font-semibold">Montant</th>
+                          <th className="text-right px-5 py-3 font-semibold">Statut / Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                        {filteredPayments.map((p) => (
+                          <tr key={p.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                            <td className="px-5 py-3.5 font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {formatDate(p.created_at)}
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <div className="font-semibold text-slate-900 dark:text-white">
+                                {p.organization_name || `Org #${p.organization_id}`}
                               </div>
-                              <span className="font-mono font-bold text-sm text-[#0B1F3A] dark:text-white tabular-nums">
-                                {formatMoney(p.amount)}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-slate-600 dark:text-slate-300">
-                              <span className="capitalize font-medium">
-                                {p.plan} ({p.billing_cycle === 'annual' ? 'Annuel' : 'Mensuel'}) · {CHANNEL_LABELS[p.payment_channel] || p.payment_channel}
-                              </span>
-                              <span className="font-mono text-[11px]">{p.provider_reference || 'Sans réf.'}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2 pt-1">
-                              <span
-                                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                                  p.status === 'paid'
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900'
-                                    : p.status === 'rejected'
-                                    ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900'
-                                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900'
-                                }`}
-                              >
-                                {p.status === 'paid' ? 'Validé & Payé' : p.status === 'rejected' ? 'Rejeté' : 'En attente'}
-                              </span>
-                              {isPending && (
-                                <div className="flex items-center gap-1.5">
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">{p.owner_email || '—'}</div>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <span className="font-semibold text-slate-800 dark:text-slate-200">{PLAN_LABELS[p.plan]}</span>
+                              <div className="text-[11px] text-slate-400">{p.billing_cycle === 'annual' ? 'Annuel' : 'Mensuel'}</div>
+                            </td>
+                            <td className="px-4 py-3.5">
+                              <div className="font-medium text-slate-800 dark:text-slate-200">
+                                {CHANNEL_LABELS[p.payment_channel] || p.payment_channel}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                {p.provider_reference || 'Sans référence'}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3.5 text-right font-mono font-bold text-[#0B1F3A] dark:text-white tabular-nums whitespace-nowrap">
+                              {formatMoney(p.amount)}
+                            </td>
+                            <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                              {p.status === 'pending_validation' ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  {p.payment_channel === 'feexpay' && p.provider_reference && (
+                                    <button
+                                      type="button"
+                                      disabled={busyPaymentId === p.id}
+                                      onClick={() => handleVerifyFeexPayPayment(p.id)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      FeexPay API
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    disabled={isBusy}
+                                    disabled={busyPaymentId === p.id}
                                     onClick={() => handlePaymentAction(p.id, 'approve')}
-                                    className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer disabled:opacity-50"
                                   >
-                                    Valider & Activer
+                                    Valider
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={isBusy}
+                                    disabled={busyPaymentId === p.id}
                                     onClick={() => handlePaymentAction(p.id, 'reject')}
-                                    className="px-2.5 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900 font-semibold cursor-pointer disabled:opacity-50"
                                   >
                                     Rejeter
                                   </button>
                                 </div>
+                              ) : p.status === 'paid' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Validé</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 font-semibold">
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>Rejeté</span>
+                                </span>
                               )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* Desktop table */}
-                    <div className="hidden md:block overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 dark:bg-[#081528] uppercase text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                          <tr>
-                            <th className="px-4 py-3 font-semibold">Commerce</th>
-                            <th className="px-4 py-3 font-semibold">Plan & Cycle</th>
-                            <th className="px-4 py-3 font-semibold">Canal & Réf.</th>
-                            <th className="px-4 py-3 font-semibold text-right">Montant</th>
-                            <th className="px-4 py-3 font-semibold">Statut & Dates</th>
-                            <th className="px-4 py-3 font-semibold text-right">Validation</th>
+                            </td>
                           </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                          {filteredPayments.map((p) => {
-                            const isBusy = busyPaymentId === p.id;
-                            const isPending = p.status === 'pending_validation';
-                            return (
-                              <tr key={p.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                                <td className="px-4 py-3.5">
-                                  <div className="font-semibold text-sm text-[#0B1F3A] dark:text-white">
-                                    {p.organization_name || `Org #${p.organization_id}`}
-                                  </div>
-                                  <div className="text-slate-500 dark:text-slate-400">
-                                    {p.owner_email || p.created_by_name || '—'}
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3.5 capitalize font-medium text-slate-800 dark:text-slate-200">
-                                  <div>Plan {p.plan}</div>
-                                  <div className="text-slate-500 dark:text-slate-400">
-                                    {p.billing_cycle === 'annual' ? 'Annuel (12 mois)' : 'Mensuel'}
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3.5">
-                                  <div className="font-medium text-slate-800 dark:text-slate-200">
-                                    {CHANNEL_LABELS[p.payment_channel] || p.payment_channel}
-                                  </div>
-                                  <div className="font-mono text-slate-500 dark:text-slate-400">
-                                    {p.provider_reference || 'Aucune référence'}
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3.5 text-right font-mono font-bold text-sm text-[#0B1F3A] dark:text-white tabular-nums">
-                                  {formatMoney(p.amount)}
-                                </td>
-                                <td className="px-4 py-3.5">
-                                  <span
-                                    className={`inline-block px-2.5 py-1 rounded border text-[11px] font-semibold ${
-                                      p.status === 'paid'
-                                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-900'
-                                        : p.status === 'rejected'
-                                        ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900'
-                                        : 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-900'
-                                    }`}
-                                  >
-                                    {p.status === 'paid' ? 'Validé & Payé' : p.status === 'rejected' ? 'Rejeté' : 'En attente'}
-                                  </span>
-                                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                    {formatDate(p.created_at)}
-                                    {p.period_end ? ` → ${formatDate(p.period_end)}` : ''}
-                                  </div>
-                                </td>
-                                <td className="px-4 py-3.5 text-right">
-                                  {isPending ? (
-                                    <div className="inline-flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() => handlePaymentAction(p.id, 'approve')}
-                                        className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                      >
-                                        <CheckCircle2 className="w-3.5 h-3.5" />
-                                        <span>Valider & Activer</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() => handlePaymentAction(p.id, 'reject')}
-                                        className="px-2.5 py-1.5 text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                      >
-                                        <XCircle className="w-3.5 h-3.5" />
-                                        <span>Rejeter</span>
-                                      </button>
-                                    </div>
-                                  ) : (
-                                    <span className="text-slate-400 dark:text-slate-500">
-                                      {p.validated_by ? `Par ${p.validated_by}` : 'Traité'}
-                                    </span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>
-            )}
+            </div>
+          )}
 
-            {/* Tab 3: Contact Leads */}
-            {activeTab === 'leads' && (
-              <div className="space-y-4">
-                {filteredLeads.length === 0 ? (
-                  <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-                    Aucun message ne correspond aux filtres sélectionnés.
-                  </div>
-                ) : (
-                  <div className="grid gap-4">
+          {/* ================================================================ */}
+          {/* VIEW 4: MESSAGES VITRINE (INBOX SPLIT VIEW)                      */}
+          {/* ================================================================ */}
+          {activeView === 'leads' && (
+            <div className="space-y-4">
+              <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-[#081528] rounded-lg">
+                  {(
+                    [
+                      { id: 'all', label: 'Tous' },
+                      { id: 'new', label: `Nouveaux (${stats?.unreadLeads ?? 0})` },
+                      { id: 'read', label: 'Lus' },
+                      { id: 'replied', label: 'Répondus' },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setLeadStatusFilter(t.id)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                        leadStatusFilter === t.id
+                          ? 'bg-white dark:bg-[#0B1C33] text-[#0B1F3A] dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={leadSearch}
+                    onChange={(e) => setLeadSearch(e.target.value)}
+                    placeholder="Nom, commerce, email..."
+                    className="w-full pl-8 pr-3 py-2 text-xs bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              </div>
+
+              {filteredLeads.length === 0 ? (
+                <div className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Aucun message prospect pour le moment.
+                </div>
+              ) : (
+                <div className="grid lg:grid-cols-12 gap-5 items-start">
+                  {/* Left Inbox List */}
+                  <div className="lg:col-span-5 bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
                     {filteredLeads.map((lead) => {
-                      const isBusy = busyLeadId === lead.id;
-                      const confirmingDelete = pendingDeleteLeadId === lead.id;
+                      const selected = activeLead?.id === lead.id;
                       return (
-                        <div
+                        <button
                           key={lead.id}
-                          className="bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-sky-900/60 rounded-xl p-5 shadow-xs space-y-3"
+                          type="button"
+                          onClick={() => {
+                            setSelectedLeadId(lead.id);
+                            setPendingDeleteLeadId(null);
+                          }}
+                          className={`w-full text-left p-4 transition-colors cursor-pointer ${
+                            selected
+                              ? 'bg-teal-50/70 dark:bg-teal-950/40'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/30'
+                          }`}
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <h3 className="font-display font-bold text-base text-[#0B1F3A] dark:text-white">
-                                  {lead.full_name}
-                                </h3>
-                                {lead.business_name && (
-                                  <span className="text-xs font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950 px-2 py-0.5 rounded-md border border-sky-200 dark:border-sky-800">
-                                    {lead.business_name}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap gap-x-4 gap-y-1">
-                                <span>{lead.email}</span>
-                                {lead.phone && <span>{lead.phone}</span>}
-                                <span>Reçu le {formatDate(lead.created_at)}</span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                              <select
-                                aria-label={`Statut du message de ${lead.full_name}`}
-                                disabled={isBusy}
-                                value={lead.status}
-                                onChange={(e) =>
-                                  handleUpdateLeadStatus(lead.id, e.target.value as ContactLead['status'])
-                                }
-                                className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
-                              >
-                                <option value="new">{LEAD_STATUS_LABELS.new}</option>
-                                <option value="read">{LEAD_STATUS_LABELS.read}</option>
-                                <option value="replied">{LEAD_STATUS_LABELS.replied}</option>
-                              </select>
-
-                              {confirmingDelete ? (
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleDeleteLead(lead.id)}
-                                    className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-500 cursor-pointer"
-                                  >
-                                    Confirmer
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPendingDeleteLeadId(null)}
-                                    className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
-                                  >
-                                    Annuler
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setPendingDeleteLeadId(lead.id)}
-                                  className="p-1.5 text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                                  aria-label="Supprimer ce message"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
-                            </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-sm text-[#0B1F3A] dark:text-white truncate">{lead.full_name}</span>
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                                lead.status === 'new'
+                                  ? 'bg-[#F97316]/15 text-[#EA580C] dark:text-[#FB923C]'
+                                  : lead.status === 'replied'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {LEAD_STATUS_LABELS[lead.status]}
+                            </span>
                           </div>
-
-                          <p className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-[#081528] border border-slate-200/80 dark:border-slate-800 rounded-lg p-3.5 whitespace-pre-wrap">
-                            {lead.message}
-                          </p>
-                        </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {lead.business_name || lead.email}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-1.5">{lead.message}</p>
+                        </button>
                       );
                     })}
                   </div>
-                )}
-              </div>
-            )}
-          </div>
 
-          {/* Right-Hand Persistent Filter & Commerce Inspector Panel (Desktop) */}
-          <aside className="hidden lg:block lg:col-span-4 xl:col-span-3 sticky top-20">
-            {renderRightFilterPanel()}
+                  {/* Right Thread View */}
+                  {activeLead && (
+                    <div className="lg:col-span-7 bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
+                      <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+                        <div>
+                          <h2 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white">
+                            {activeLead.full_name}
+                          </h2>
+                          {activeLead.business_name && (
+                            <div className="text-xs font-medium text-teal-700 dark:text-teal-400 mt-0.5">
+                              {activeLead.business_name}
+                            </div>
+                          )}
+                          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                            <a href={`mailto:${activeLead.email}`} className="inline-flex items-center gap-1 hover:text-teal-600">
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>{activeLead.email}</span>
+                            </a>
+                            {activeLead.phone && (
+                              <span className="inline-flex items-center gap-1">
+                                <Phone className="w-3.5 h-3.5" />
+                                <span>{activeLead.phone}</span>
+                              </span>
+                            )}
+                            <span className="font-mono text-[11px]">{formatDate(activeLead.created_at)}</span>
+                          </div>
+                        </div>
+
+                        <select
+                          value={activeLead.status}
+                          disabled={busyLeadId === activeLead.id}
+                          onChange={(e) => handleUpdateLeadStatus(activeLead.id, e.target.value as ContactLead['status'])}
+                          className="px-3 py-1.5 text-xs font-semibold bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg"
+                        >
+                          <option value="new">Nouveau</option>
+                          <option value="read">Lu</option>
+                          <option value="replied">Répondu</option>
+                        </select>
+                      </div>
+
+                      <div className="text-sm leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
+                        {activeLead.message}
+                      </div>
+
+                      <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                        <a
+                          href={`mailto:${activeLead.email}?subject=FrigoGest%20-%20Suite%20à%20votre%20demande`}
+                          onClick={() => {
+                            if (activeLead.status !== 'replied') handleUpdateLeadStatus(activeLead.id, 'replied');
+                          }}
+                          className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#0B1F3A] dark:bg-teal-600 text-white hover:bg-[#132D52] dark:hover:bg-teal-500 inline-flex items-center gap-1.5"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>Répondre par email</span>
+                        </a>
+
+                        {pendingDeleteLeadId === activeLead.id ? (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busyLeadId === activeLead.id}
+                              onClick={() => handleDeleteLead(activeLead.id)}
+                              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-red-600 text-white cursor-pointer"
+                            >
+                              Confirmer suppression
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteLeadId(null)}
+                              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteLeadId(activeLead.id)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Supprimer</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* ==================================================================== */}
+      {/* DEDICATED SLIDE-OVER DRAWER: COMMERCE INSPECTOR                      */}
+      {/* ==================================================================== */}
+      {selectedOrgId !== null && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div
+            className="fixed inset-0 bg-slate-950/45 backdrop-blur-[1px]"
+            onClick={() => {
+              setSelectedOrgId(null);
+              setOrgDetail(null);
+            }}
+          />
+          <aside className="relative z-10 w-full max-w-md h-full bg-white dark:bg-[#0B1C33] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-teal-600 dark:text-teal-400">
+                  Fiche commerce #{selectedOrgId}
+                </span>
+                <h2 className="font-display text-lg font-bold text-[#0B1F3A] dark:text-white truncate">
+                  {orgDetail?.organization.name || 'Chargement...'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Fermer la fiche"
+                onClick={() => {
+                  setSelectedOrgId(null);
+                  setOrgDetail(null);
+                }}
+                className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-6 text-xs">
+              {detailLoading || !orgDetail ? (
+                <div className="py-12 text-center text-slate-500">Chargement des informations...</div>
+              ) : (
+                <>
+                  {/* Contact & Summary */}
+                  <div className="space-y-2 pb-5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="text-sm font-semibold text-[#0B1F3A] dark:text-white">
+                      {orgDetail.organization.owner_name || 'Administrateur'}
+                    </div>
+                    <div className="text-slate-500 dark:text-slate-400">{orgDetail.organization.owner_email || '—'}</div>
+                    {orgDetail.organization.owner_phone && (
+                      <div className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                        <Phone className="w-3.5 h-3.5 text-teal-600" />
+                        <span>{orgDetail.organization.owner_phone}</span>
+                      </div>
+                    )}
+                    <div className="pt-2 flex items-center justify-between">
+                      <span className="text-slate-500">CA cumulé enregistré</span>
+                      <span className="font-mono text-sm font-bold text-teal-700 dark:text-teal-300 tabular-nums">
+                        {formatMoney(orgDetail.organization.revenue_total ?? 0)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Plan & Status Controls */}
+                  <div className="space-y-3 pb-5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200">Abonnement & Accès</div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Formule</label>
+                        <select
+                          value={orgDetail.organization.plan}
+                          disabled={busyOrgId === orgDetail.organization.id}
+                          onChange={(e) =>
+                            handleUpdateOrganization(orgDetail.organization, {
+                              plan: e.target.value as SubscriptionPlan,
+                            })
+                          }
+                          className="w-full px-2.5 py-2 bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 rounded-lg font-medium"
+                        >
+                          <option value="decouverte">Découverte ({PLAN_PRICES.decouverte})</option>
+                          <option value="croissance">Croissance ({PLAN_PRICES.croissance})</option>
+                          <option value="entreprise">Entreprise ({PLAN_PRICES.entreprise})</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Statut du compte</label>
+                        <button
+                          type="button"
+                          disabled={busyOrgId === orgDetail.organization.id}
+                          onClick={() =>
+                            handleUpdateOrganization(orgDetail.organization, {
+                              status: orgDetail.organization.status === 'active' ? 'suspended' : 'active',
+                            })
+                          }
+                          className={`w-full py-2 px-3 rounded-lg font-semibold border cursor-pointer ${
+                            orgDetail.organization.status === 'active'
+                              ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                              : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                          }`}
+                        >
+                          {orgDetail.organization.status === 'active' ? 'Suspendre l’accès' : 'Réactiver l’accès'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={busyOrgId === orgDetail.organization.id}
+                        onClick={() => handleUpdateOrganization(orgDetail.organization, { extend_days: 30 })}
+                        className="py-2 px-3 rounded-lg bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-teal-800 dark:text-teal-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                        <span>Prolonger +30 j</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyOrgId === orgDetail.organization.id}
+                        onClick={() => handleUpdateOrganization(orgDetail.organization, { extend_days: 365 })}
+                        className="py-2 px-3 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                        <span>Prolonger +1 an</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Stores */}
+                  <div className="space-y-2 pb-5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <StoreIcon className="w-3.5 h-3.5 text-teal-600" />
+                      <span>Points de vente ({orgDetail.stores.length})</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {orgDetail.stores.map((s) => (
+                        <div
+                          key={s.id}
+                          className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-[#081528] flex items-center justify-between gap-2"
+                        >
+                          <span className="font-medium text-slate-800 dark:text-slate-100 truncate">{s.name}</span>
+                          <span className="font-mono text-[11px] text-slate-400">{s.code}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Team & Password Reset */}
+                  <div className="space-y-2 pb-5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-sky-600" />
+                      <span>Comptes utilisateurs ({orgDetail.users.length})</span>
+                    </div>
+                    <div className="space-y-2">
+                      {orgDetail.users.map((u) => (
+                        <div key={u.id} className="p-3 rounded-lg bg-slate-50 dark:bg-[#081528] space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate">{u.full_name}</div>
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {u.email} · {u.role}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetUserId(resetUserId === u.id ? null : u.id);
+                                setResetPasswordValue('');
+                              }}
+                              className="px-2.5 py-1 rounded text-[11px] font-semibold bg-white dark:bg-[#0B1C33] border border-slate-200 dark:border-slate-700 cursor-pointer shrink-0"
+                            >
+                              Réinitialiser MDP
+                            </button>
+                          </div>
+                          {resetUserId === u.id && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <input
+                                type="password"
+                                minLength={6}
+                                value={resetPasswordValue}
+                                onChange={(e) => setResetPasswordValue(e.target.value)}
+                                placeholder="Nouveau MDP (min 6 car.)"
+                                className="flex-1 px-2.5 py-1.5 text-xs bg-white dark:bg-[#0B1C33] border border-slate-300 dark:border-slate-700 rounded-md"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleResetUserPassword(u.id)}
+                                className="px-3 py-1.5 rounded-md bg-teal-600 text-white font-semibold cursor-pointer"
+                              >
+                                OK
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Recent Audit Logs */}
+                  {orgDetail.recentLogs.length > 0 && (
+                    <div className="space-y-2 pb-5 border-b border-slate-100 dark:border-slate-800">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                        <Activity className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Dernières opérations</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {orgDetail.recentLogs.slice(0, 8).map((log) => (
+                          <div key={log.id} className="text-[11px] text-slate-600 dark:text-slate-300 flex justify-between gap-2">
+                            <span className="truncate">
+                              <strong className="font-mono text-teal-700 dark:text-teal-400">{log.action}</strong> · {log.details}
+                            </span>
+                            <span className="font-mono text-slate-400 shrink-0">{formatDate(log.created_at)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Danger Zone */}
+                  <div className="space-y-2.5">
+                    <div className="font-semibold text-red-700 dark:text-red-400 flex items-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      <span>Zone sensible</span>
+                    </div>
+                    {pendingDeleteOrgId === orgDetail.organization.id ? (
+                      <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 space-y-2.5">
+                        <p className="text-red-700 dark:text-red-300">
+                          Cette action supprime définitivement tous les dépôts, stocks, ventes et comptes de ce commerce.
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busyOrgId === orgDetail.organization.id}
+                            onClick={() => handleDeleteOrganization(orgDetail.organization)}
+                            className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-semibold cursor-pointer"
+                          >
+                            Confirmer la suppression
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteOrgId(null)}
+                            className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteOrgId(orgDetail.organization.id)}
+                        className="w-full py-2 px-3 rounded-lg border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Supprimer ce commerce définitivement</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </aside>
         </div>
-      </main>
+      )}
     </div>
   );
 }
