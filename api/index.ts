@@ -4,7 +4,14 @@ import { apiRouter } from '../src/server/routes.ts';
 import { ensureDbReady } from '../src/server/db.ts';
 
 const app = express();
-app.use(express.json({ limit: '15mb' }));
+app.use(
+  express.json({
+    limit: '15mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  })
+);
 
 app.use('/api', async (_req: Request, _res: Response, next: NextFunction) => {
   try {

@@ -2,8 +2,13 @@ import express, { type Request, type Response } from 'express';
 import { db } from '../db.ts';
 import {
   type SuperAdminRequest,
+  checkRateLimit,
+  clearRateLimit,
+  formatLockoutMessage,
+  getClientIp,
   hashPassword,
   isSuperAdminEnvKeyConfigured,
+  recordFailedAttempt,
   requireSuperAdmin,
   revokeToken,
   signSuperAdminToken,
@@ -16,8 +21,10 @@ import {
   asyncHandler,
   cleanStr,
   getFeexPayConfig,
+  getStripeConfig,
   todayISO,
   verifyAndSyncFeexPayReference,
+  verifyAndSyncStripeSession,
 } from '../lib/helpers.ts';
 
 export const superAdminRouter = express.Router();
@@ -44,7 +51,17 @@ superAdminRouter.get(
 superAdminRouter.post(
   '/super-admin/claim',
   asyncHandler(async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const claimKey = `sa-claim:${ip}`;
+    const rl = await checkRateLimit(claimKey, 10);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      res.status(429).json({ error: formatLockoutMessage(rl.retryAfterSeconds), retryAfterSeconds: rl.retryAfterSeconds });
+      return;
+    }
+
     if (isSuperAdminEnvKeyConfigured()) {
+      await recordFailedAttempt(claimKey, 10);
       res.status(409).json({ error: 'Une clé propriétaire serveur est déjà configurée. Utilisez la connexion directe.' });
       return;
     }
@@ -54,6 +71,7 @@ superAdminRouter.post(
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (!email || !email.includes('@') || password.length < 8) {
+      await recordFailedAttempt(claimKey, 10);
       res.status(400).json({ error: 'Renseignez un email valide et un mot de passe d’au moins 8 caractères.' });
       return;
     }
@@ -70,10 +88,12 @@ superAdminRouter.post(
       });
 
       if (result.conflict) {
+        await recordFailedAttempt(claimKey, 10);
         res.status(409).json({ error: 'Le compte propriétaire plateforme est déjà initialisé.' });
         return;
       }
 
+      await clearRateLimit(claimKey);
       const token = signSuperAdminToken(email, fullName);
       res.status(201).json({
         token,
@@ -88,6 +108,18 @@ superAdminRouter.post(
 superAdminRouter.post(
   '/super-admin/login',
   asyncHandler(async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const rateKey = `sa-login:${ip}`;
+    const rl = await checkRateLimit(rateKey);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      res.status(429).json({
+        error: formatLockoutMessage(rl.retryAfterSeconds),
+        retryAfterSeconds: rl.retryAfterSeconds,
+      });
+      return;
+    }
+
     const emailInput = cleanStr(req.body?.email, 160).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -96,11 +128,28 @@ superAdminRouter.post(
       return;
     }
 
-    if (isSuperAdminEnvKeyConfigured()) {
-      if (!verifySuperAdminEnvKey(password)) {
-        res.status(401).json({ error: 'Clé propriétaire invalide.' });
+    const rejectInvalid = async (baseMsg: string) => {
+      const state = await recordFailedAttempt(rateKey);
+      if (state.locked) {
+        res.setHeader('Retry-After', String(state.retryAfterSeconds));
+        res.status(429).json({
+          error: formatLockoutMessage(state.retryAfterSeconds),
+          retryAfterSeconds: state.retryAfterSeconds,
+        });
         return;
       }
+      res.status(401).json({
+        error: `${baseMsg} (${state.remainingAttempts} tentative${state.remainingAttempts > 1 ? 's' : ''} restante${state.remainingAttempts > 1 ? 's' : ''} avant blocage).`,
+        remainingAttempts: state.remainingAttempts,
+      });
+    };
+
+    if (isSuperAdminEnvKeyConfigured()) {
+      if (!verifySuperAdminEnvKey(password)) {
+        await rejectInvalid('Clé propriétaire invalide.');
+        return;
+      }
+      await clearRateLimit(rateKey);
       const ownerEmail = emailInput || 'proprietaire@frigogest.app';
       const fullName = 'Propriétaire FrigoGest';
       const token = signSuperAdminToken(ownerEmail, fullName);
@@ -118,15 +167,16 @@ superAdminRouter.post(
     }
 
     if (emailInput && emailInput !== ownerRow.email.toLowerCase()) {
-      res.status(401).json({ error: 'Identifiants propriétaire incorrects.' });
+      await rejectInvalid('Identifiants propriétaire incorrects.');
       return;
     }
 
     if (!verifyPassword(password, ownerRow.password_hash)) {
-      res.status(401).json({ error: 'Identifiants propriétaire incorrects.' });
+      await rejectInvalid('Identifiants propriétaire incorrects.');
       return;
     }
 
+    await clearRateLimit(rateKey);
     const token = signSuperAdminToken(ownerRow.email, ownerRow.full_name);
     res.json({ token, owner: { email: ownerRow.email, fullName: ownerRow.full_name } });
   })
@@ -204,6 +254,7 @@ superAdminRouter.get(
 
     const unreadLeadsRow = (await db.get<{ c: number }>("SELECT COUNT(*) as c FROM contact_messages WHERE status = 'new'")) ?? { c: 0 };
     const feex = getFeexPayConfig();
+    const stripe = getStripeConfig();
 
     const stats = {
       totalOrgs: orgRows.length,
@@ -224,6 +275,7 @@ superAdminRouter.get(
     res.json({
       stats,
       feexpay: { configured: feex.configured, mode: feex.mode },
+      stripe: { configured: stripe.configured, mode: stripe.mode, currency: stripe.currency },
       organizations: orgRows,
       messages,
       subscriptionPayments,
@@ -529,6 +581,32 @@ superAdminRouter.post(
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Vérification FeexPay impossible.' });
+    }
+  })
+);
+
+superAdminRouter.post(
+  '/super-admin/subscription-payments/:id/verify-stripe',
+  requireSuperAdmin,
+  asyncHandler(async (req: SuperAdminRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Identifiant paiement invalide.' });
+      return;
+    }
+    const row = await db.get<{ provider_reference: string; payment_channel: string }>(
+      'SELECT provider_reference, payment_channel FROM subscription_payments WHERE id = ?',
+      id
+    );
+    if (!row || !row.provider_reference) {
+      res.status(400).json({ error: 'Aucune session Stripe associée à ce paiement.' });
+      return;
+    }
+    try {
+      const result = await verifyAndSyncStripeSession(row.provider_reference);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Vérification Stripe impossible.' });
     }
   })
 );

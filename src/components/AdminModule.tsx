@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Building2, CheckCircle2, Clock, CreditCard, Download, Plus, RefreshCw, Shield, Smartphone, UserPlus } from 'lucide-react';
+import { AlertCircle, Building2, CheckCircle2, Clock, CreditCard, Download, ExternalLink, Plus, RefreshCw, Shield, Smartphone, UserPlus } from 'lucide-react';
 import { ROLE_LABELS, apiFetch, downloadAuthorizedFile, formatDateFr, formatMoney } from '../api/client.ts';
 import type {
   BillingCycle,
@@ -30,6 +30,7 @@ interface AuditLog {
 
 const CHANNEL_LABELS: Record<string, string> = {
   feexpay: 'FeexPay (Automatique)',
+  stripe: 'Stripe (Carte bancaire)',
   mtn_momo: 'MTN MoMo',
   moov_money: 'Moov Money',
   celtiis_cash: 'Celtiis Cash',
@@ -87,6 +88,7 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
   });
   const [submittingBilling, setSubmittingBilling] = useState(false);
   const [verifyingRef, setVerifyingRef] = useState<string | null>(null);
+  const [stripeCheckoutUrl, setStripeCheckoutUrl] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
 
@@ -107,6 +109,37 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
   useEffect(() => {
     loadAll();
   }, [currentUser.activeStoreId]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sessionId = params.get('stripe_session_id');
+    const cancelled = params.get('stripe_cancelled');
+    if (sessionId) {
+      setTab('billing');
+      apiFetch<{ remoteStatus: string }>(`/billing/stripe/verify/${encodeURIComponent(sessionId)}`, {
+        method: 'POST',
+      })
+        .then((res) => {
+          if (res.remoteStatus === 'PAID') {
+            toast.success('Paiement Stripe confirmé ! Votre formule est activée.');
+            setFeedback('Paiement Stripe confirmé ! Votre formule a été activée.');
+          } else {
+            toast.info(`Statut Stripe : ${res.remoteStatus}`);
+          }
+          return loadAll();
+        })
+        .catch((err) => {
+          toast.error(err instanceof Error ? err.message : 'Vérification Stripe impossible.');
+        })
+        .finally(() => {
+          window.history.replaceState({}, '', window.location.pathname);
+        });
+    } else if (cancelled) {
+      setTab('billing');
+      toast.info('Paiement Stripe annulé.');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
 
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
@@ -212,6 +245,7 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
     e.preventDefault();
     setError('');
     setFeedback('');
+    setStripeCheckoutUrl(null);
     setSubmittingBilling(true);
     try {
       if (billingForm.paymentChannel === 'feexpay' && billingInfo?.feexpay?.configured) {
@@ -227,6 +261,17 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
         setBillingForm((prev) => ({ ...prev, phoneNumber: '' }));
         setFeedback(`${res.message} (Référence : ${res.reference})`);
         toast.success('Demande Mobile Money envoyée via FeexPay.');
+      } else if (billingForm.paymentChannel === 'stripe' && billingInfo?.stripe?.configured) {
+        const res = await apiFetch<{ message: string; sessionId: string; checkoutUrl: string }>('/billing/stripe/initiate', {
+          method: 'POST',
+          body: JSON.stringify({
+            plan: billingForm.plan,
+            billingCycle: billingForm.billingCycle,
+          }),
+        });
+        setStripeCheckoutUrl(res.checkoutUrl);
+        setFeedback(`${res.message} (Session : ${res.sessionId})`);
+        toast.success('Lien Stripe Checkout prêt. Cliquez sur le bouton pour payer par carte.');
       } else {
         const res = await apiFetch<{ message: string }>('/billing/requests', {
           method: 'POST',
@@ -246,22 +291,27 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
     }
   }
 
-  async function handleVerifyFeexPay(reference: string) {
+  async function handleVerifyGatewayPayment(channel: string, reference: string) {
     setError('');
     setFeedback('');
     setVerifyingRef(reference);
     try {
-      const res = await apiFetch<{ remoteStatus: string }>(`/billing/feexpay/verify/${encodeURIComponent(reference)}`, {
+      const endpoint =
+        channel === 'stripe'
+          ? `/billing/stripe/verify/${encodeURIComponent(reference)}`
+          : `/billing/feexpay/verify/${encodeURIComponent(reference)}`;
+      const providerName = channel === 'stripe' ? 'Stripe' : 'FeexPay';
+      const res = await apiFetch<{ remoteStatus: string }>(endpoint, {
         method: 'POST',
       });
       if (res.remoteStatus === 'SUCCESSFUL' || res.remoteStatus === 'SUCCESS' || res.remoteStatus === 'PAID') {
-        toast.success('Paiement confirmé par FeexPay ! Votre formule est activée.');
-        setFeedback('Paiement confirmé par FeexPay ! Votre formule a été activée automatiquement.');
-      } else if (res.remoteStatus === 'FAILED' || res.remoteStatus === 'CANCELLED') {
-        toast.error('La transaction FeexPay a échoué ou été annulée.');
-        setError('La transaction FeexPay a échoué ou été annulée.');
+        toast.success(`Paiement confirmé par ${providerName} ! Votre formule est activée.`);
+        setFeedback(`Paiement confirmé par ${providerName} ! Votre formule a été activée automatiquement.`);
+      } else if (res.remoteStatus === 'FAILED' || res.remoteStatus === 'CANCELLED' || res.remoteStatus === 'EXPIRED') {
+        toast.error(`La transaction ${providerName} a échoué, expiré ou été annulée.`);
+        setError(`La transaction ${providerName} a échoué, expiré ou été annulée.`);
       } else {
-        toast.info(`Statut FeexPay actuel : ${res.remoteStatus || 'EN ATTENTE'}. Validez sur votre téléphone puis réessayez.`);
+        toast.info(`Statut ${providerName} actuel : ${res.remoteStatus || 'EN ATTENTE'}. Finalisez le paiement puis réessayez.`);
       }
       await loadAll();
     } catch (err) {
@@ -548,17 +598,24 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                   <CreditCard className="w-4 h-4 text-[#F97316]" />
                   <span>Passer à un plan supérieur ou renouveler</span>
                 </h2>
-                <span
-                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
-                    billingInfo.feexpay?.configured
-                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                      : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                  }`}
-                >
-                  {billingInfo.feexpay?.configured
-                    ? `FeexPay connecté (${billingInfo.feexpay.mode === 'live' ? 'Production' : 'Sandbox Test'})`
-                    : 'FeexPay prêt · Validation manuelle active'}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
+                      billingInfo.feexpay?.configured
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                    }`}
+                  >
+                    {billingInfo.feexpay?.configured
+                      ? `FeexPay (${billingInfo.feexpay.mode === 'live' ? 'Live' : 'Sandbox'})`
+                      : 'FeexPay prêt · Manuel actif'}
+                  </span>
+                  {billingInfo.stripe?.configured && (
+                    <span className="text-[11px] font-semibold px-2.5 py-1 rounded-md border bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800">
+                      Stripe ({billingInfo.stripe.mode === 'live' ? 'Live' : 'Test'})
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-[#081528] border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
@@ -566,7 +623,9 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                 <span>
                   {billingForm.paymentChannel === 'feexpay' && billingInfo.feexpay?.configured
                     ? 'Paiement direct par notification push Mobile Money via FeexPay : entrez votre numéro avec indicatif (ex : 2290197000000) puis validez votre code secret sur votre téléphone.'
-                    : 'En mode transfert direct ou tant que les clés FeexPay ne sont pas renseignées sur le serveur, envoyez le montant par Mobile Money puis saisissez votre référence pour activation rapide.'}
+                    : billingForm.paymentChannel === 'stripe' && billingInfo.stripe?.configured
+                    ? `Paiement sécurisé par carte bancaire (Visa, Mastercard) via Stripe Checkout en ${billingInfo.stripe.currency.toUpperCase()}. Cliquez sur « Payer par carte via Stripe » pour générer votre lien de paiement.`
+                    : 'En mode transfert direct ou tant que les clés API (FeexPay / Stripe) ne sont pas renseignées sur le serveur, envoyez le montant puis saisissez votre référence pour activation rapide.'}
                 </span>
               </div>
 
@@ -616,7 +675,10 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Canal de paiement</label>
                   <select
                     value={billingForm.paymentChannel}
-                    onChange={(e) => setBillingForm({ ...billingForm, paymentChannel: e.target.value as PaymentChannel })}
+                    onChange={(e) => {
+                      setStripeCheckoutUrl(null);
+                      setBillingForm({ ...billingForm, paymentChannel: e.target.value as PaymentChannel });
+                    }}
                     className={inputCls}
                   >
                     {billingInfo.gateways.map((g) => (
@@ -641,6 +703,12 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                       <option value="ORANGE">Orange Money</option>
                       <option value="WAVE">Wave</option>
                     </select>
+                  </div>
+                ) : billingForm.paymentChannel === 'stripe' && billingInfo.stripe?.configured ? (
+                  <div className="flex items-end">
+                    <div className="w-full px-3 py-2 text-xs rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200">
+                      Carte Visa / Mastercard · Activation automatique après paiement
+                    </div>
                   </div>
                 ) : (
                   <div>
@@ -673,7 +741,7 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                     />
                   </div>
                 </div>
-              ) : (
+              ) : billingForm.paymentChannel === 'stripe' && billingInfo.stripe?.configured ? null : (
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Note complémentaire (optionnel)</label>
                   <input
@@ -683,6 +751,23 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                     placeholder="Numéro expéditeur ou précision pour la validation..."
                     className={inputCls}
                   />
+                </div>
+              )}
+
+              {stripeCheckoutUrl && (
+                <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-medium text-emerald-900 dark:text-emerald-200">
+                    Votre page de paiement sécurisée Stripe est prête :
+                  </span>
+                  <a
+                    href={stripeCheckoutUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1.5"
+                  >
+                    <span>Ouvrir Stripe Checkout</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
                 </div>
               )}
 
@@ -702,6 +787,8 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                     ? 'Traitement...'
                     : billingForm.paymentChannel === 'feexpay' && billingInfo.feexpay?.configured
                     ? 'Payer maintenant via FeexPay'
+                    : billingForm.paymentChannel === 'stripe' && billingInfo.stripe?.configured
+                    ? 'Payer par carte via Stripe'
                     : 'Enregistrer la demande d’activation'}
                 </button>
               </div>
@@ -747,11 +834,11 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                             <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${meta.cls}`}>
                               {meta.label}
                             </span>
-                            {p.payment_channel === 'feexpay' && p.status === 'pending_validation' && p.provider_reference && (
+                            {(p.payment_channel === 'feexpay' || p.payment_channel === 'stripe') && p.status === 'pending_validation' && p.provider_reference && (
                               <button
                                 type="button"
                                 disabled={verifyingRef === p.provider_reference}
-                                onClick={() => handleVerifyFeexPay(p.provider_reference)}
+                                onClick={() => handleVerifyGatewayPayment(p.payment_channel, p.provider_reference)}
                                 className="px-2 py-0.5 rounded bg-teal-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >
                                 <RefreshCw className={`w-3 h-3 ${verifyingRef === p.provider_reference ? 'animate-spin' : ''}`} />
@@ -806,11 +893,11 @@ export function AdminModule({ currentUser, stores, onStoresChanged }: AdminModul
                                   )}
                                   <span>{meta.label}</span>
                                 </span>
-                                {p.payment_channel === 'feexpay' && p.status === 'pending_validation' && p.provider_reference && (
+                                {(p.payment_channel === 'feexpay' || p.payment_channel === 'stripe') && p.status === 'pending_validation' && p.provider_reference && (
                                   <button
                                     type="button"
                                     disabled={verifyingRef === p.provider_reference}
-                                    onClick={() => handleVerifyFeexPay(p.provider_reference)}
+                                    onClick={() => handleVerifyGatewayPayment(p.payment_channel, p.provider_reference)}
                                     className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                                   >
                                     <RefreshCw className={`w-3 h-3 ${verifyingRef === p.provider_reference ? 'animate-spin' : ''}`} />

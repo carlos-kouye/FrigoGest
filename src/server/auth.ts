@@ -326,3 +326,96 @@ export async function logAudit(
     storeId, user?.id ?? null, user?.full_name ?? 'Système', action, entityType, String(entityId), details
   );
 }
+
+const DEFAULT_MAX_ATTEMPTS = 5;
+const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
+const DEFAULT_LOCK_MS = 15 * 60 * 1000;
+
+export function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : req.socket?.remoteAddress || '';
+  return raw.trim().slice(0, 64) || 'unknown';
+}
+
+export async function checkRateLimit(
+  attemptKey: string,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+  windowMs = DEFAULT_WINDOW_MS
+): Promise<{ allowed: boolean; retryAfterSeconds: number; remainingAttempts: number }> {
+  const row = await db.get<{ attempts: number; first_attempt_at: number; locked_until: number }>(
+    'SELECT attempts, first_attempt_at, locked_until FROM login_attempts WHERE attempt_key = ?',
+    attemptKey
+  );
+  if (!row) {
+    return { allowed: true, retryAfterSeconds: 0, remainingAttempts: maxAttempts };
+  }
+  const now = Date.now();
+  if (row.locked_until > now) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil((row.locked_until - now) / 1000)),
+      remainingAttempts: 0,
+    };
+  }
+  if (now - Number(row.first_attempt_at) > windowMs || (row.locked_until > 0 && row.locked_until <= now)) {
+    await db.run('DELETE FROM login_attempts WHERE attempt_key = ?', attemptKey);
+    return { allowed: true, retryAfterSeconds: 0, remainingAttempts: maxAttempts };
+  }
+  const remaining = Math.max(0, maxAttempts - Number(row.attempts));
+  return { allowed: remaining > 0, retryAfterSeconds: 0, remainingAttempts: remaining };
+}
+
+export async function recordFailedAttempt(
+  attemptKey: string,
+  maxAttempts = DEFAULT_MAX_ATTEMPTS,
+  windowMs = DEFAULT_WINDOW_MS,
+  lockMs = DEFAULT_LOCK_MS
+): Promise<{ locked: boolean; retryAfterSeconds: number; remainingAttempts: number }> {
+  const now = Date.now();
+  const existing = await db.get<{ attempts: number; first_attempt_at: number; locked_until: number }>(
+    'SELECT attempts, first_attempt_at, locked_until FROM login_attempts WHERE attempt_key = ?',
+    attemptKey
+  );
+
+  let attempts = 1;
+  let firstAttemptAt = now;
+  let lockedUntil = 0;
+
+  if (existing && now - Number(existing.first_attempt_at) <= windowMs && !(existing.locked_until > 0 && existing.locked_until <= now)) {
+    attempts = Number(existing.attempts) + 1;
+    firstAttemptAt = Number(existing.first_attempt_at);
+  }
+
+  if (attempts >= maxAttempts) {
+    lockedUntil = now + lockMs;
+  }
+
+  await db.run(
+    `INSERT INTO login_attempts (attempt_key, attempts, first_attempt_at, locked_until)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(attempt_key) DO UPDATE SET
+       attempts = excluded.attempts,
+       first_attempt_at = excluded.first_attempt_at,
+       locked_until = excluded.locked_until`,
+    attemptKey,
+    attempts,
+    firstAttemptAt,
+    lockedUntil
+  );
+
+  return {
+    locked: lockedUntil > now,
+    retryAfterSeconds: lockedUntil > now ? Math.ceil((lockedUntil - now) / 1000) : 0,
+    remainingAttempts: Math.max(0, maxAttempts - attempts),
+  };
+}
+
+export async function clearRateLimit(attemptKey: string): Promise<void> {
+  await db.run('DELETE FROM login_attempts WHERE attempt_key = ?', attemptKey);
+}
+
+export function formatLockoutMessage(retryAfterSeconds: number): string {
+  const mins = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+  return `Trop de tentatives échouées. Par sécurité, l’accès est bloqué temporairement. Réessayez dans ${mins} minute${mins > 1 ? 's' : ''}.`;
+}
+

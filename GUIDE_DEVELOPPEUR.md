@@ -1,203 +1,182 @@
-# Guide Développeur FrigoGest — Web, Supabase, FeexPay, Vercel, VS Code & Migration Laravel
+# Guide Développeur FrigoGest — Web, Supabase, Stripe, FeexPay, Vercel, VS Code & Laravel
 
-Bienvenue dans la documentation technique complète de **FrigoGest**.
-Ce guide est pensé pour un développeur habitué à **PHP / Laravel / phpMyAdmin** qui souhaite comprendre exactement comment le projet fonctionne, où sont stockées les données, comment brancher **Supabase** et **FeexPay**, comment déployer sur **Vercel**, comment modifier le code librement dans **VS Code** (ou en ligne), et comment migrer vers **Laravel** plus tard si vous le souhaitez.
-
----
-
-## 1. Comment fonctionne l’application ? (L’architecture en clair)
-
-En PHP classique, Apache reçoit une requête, lance Laravel/Blade et interroge MySQL.
-Ici, l’architecture est moderne (API + Interface séparées dans un même projet) :
-
-1. **Frontend (L’interface visible)** : dossier `src/` (React + TypeScript + Tailwind CSS).
-   - Le navigateur télécharge le site compilé (`dist/`).
-   - Quand l’utilisateur clique sur « Se connecter », « Valider une vente » ou « Payer avec FeexPay », React envoie une requête HTTP (`fetch`) vers `/api/...` (fichier `src/api/client.ts`).
-2. **Backend (L’API serveur)** : dossier `src/server/` (Node.js + Express) + point d’entrée Vercel `api/index.ts`.
-   - Reçoit les appels `/api/...`, vérifie le jeton d’authentification (`auth.ts`), calcule les stocks/marges et enregistre dans la base de données.
-3. **Base de données (Le stockage permanent)** : dossier `src/server/db.ts`.
-   - **En production sur Vercel (ou avec `.env` configuré)** : dès que la variable `DATABASE_URL` est définie avec votre lien **Supabase**, toutes les données (commerces, utilisateurs, produits, ventes, paiements, messages) sont stockées dans **PostgreSQL sur Supabase**.
-   - **En local sans `DATABASE_URL`** : le serveur crée automatiquement une petite base SQLite locale dans `data/aquagest.db` pour tester hors-ligne sans configuration.
+Bienvenue dans le cours et manuel technique complet de **FrigoGest**.
+Ce guide explique de zéro — comme dans un vrai cours pratique — comment fonctionne l’architecture Web moderne, pourquoi Render effaçait vos données et comment rendre **Vercel + Supabase** 100 % permanents, comment sécuriser les connexions (limitation de tentatives), comment brancher **FeexPay** et **Stripe**, la différence entre **Intégrations, API et MCP**, comment retrouver et modifier tout le code dans **VS Code**, et comment migrer vers **Laravel** plus tard.
 
 ---
 
-## 2. Étape 1 — Créer et connecter Supabase (PostgreSQL gratuit)
+## 1. Pourquoi Render efface les données vs Supabase + Vercel
 
-Supabase remplace **MySQL + phpMyAdmin** par une base **PostgreSQL** gratuite dans le cloud avec une interface visuelle très propre.
+### Ce qui se passait sur Render (et pourquoi vos données disparaissaient)
+- Quand aucune variable `DATABASE_URL` n’est configurée, FrigoGest crée un fichier local SQLite (`data/aquagest.db`) directement sur le disque du serveur.
+- Sur le plan gratuit de **Render**, le serveur s’endort ou redémarre régulièrement et utilise un **disque éphémère** : à chaque redémarrage, tout le dossier `data/` est remis à zéro. C’est aussi pour cela que vous pouviez recréer un compte sur Render après un redémarrage, mais que tout disparaissait ensuite !
+- Sur **Vercel**, c’est l’inverse : Vercel exécute votre API sous forme de fonctions éphémères (Serverless), donc Vercel **doit** obligatoirement être relié à une vraie base de données externe permanente : **Supabase (PostgreSQL)**.
+
+### Pourquoi la connexion Propriétaire sur Vercel pouvait refuser ?
+1. Si vous n’aviez **pas encore exécuté** `supabase/schema.sql` dans le **SQL Editor** de Supabase, les tables (`platform_owner`, `users`, `login_attempts`, `organizations`…) n’existaient pas encore dans PostgreSQL.
+2. Si `FRIGOGEST_SESSION_SECRET` ou `DATABASE_URL` manquait dans **Vercel → Settings → Environment Variables**, le serveur ne pouvait pas enregistrer ni signer la session.
+3. Si `FRIGOGEST_SUPER_ADMIN_KEY` est défini dans Vercel, la console propriétaire demande cette clé exacte ; sinon elle utilise le compte créé via l’écran d’initialisation (`platform_owner`).
+
+> **Note Build Vercel (`TS2688`) :** L’erreur TypeScript `TS2688 (vite/client, vite-plugin-pwa/client)` a été corrigée dans `tsconfig.json` et `src/vite-env.d.ts` afin que `npm run build` compile proprement sur Vercel.
+
+---
+
+## 2. Étape 1 — Créer et connecter Supabase (PostgreSQL permanent gratuit)
+
+Supabase remplace **MySQL + phpMyAdmin** par une base **PostgreSQL** gratuite dans le cloud avec une interface visuelle.
 
 ### A. Créer le projet Supabase
-1. Allez sur [https://supabase.com](https://supabase.com) et connectez-vous (avec GitHub par exemple).
-2. Cliquez sur **New Project**.
-3. Choisissez un nom (`frigogest-prod`), créez un **mot de passe de base de données solide** (notez-le soigneusement, sans caractères spéciaux compliqués comme `@` ou `#` si possible pour éviter d’avoir à les encoder dans l’URL), choisissez une région proche (ex : `West EU (Paris)` ou `Frankfurt`), puis cliquez sur **Create new project**.
+1. Allez sur [https://supabase.com](https://supabase.com) et connectez-vous.
+2. Cliquez sur **New Project**, nommez-le (ex : `frigogest-prod`), choisissez un **mot de passe solide** (notez-le bien ; évitez `@` ou `#` si possible) et choisissez une région proche (ex : `West EU (Paris)` ou `Frankfurt`).
 
-### B. Créer toutes les tables en 1 clic (SQL Editor)
-1. Dans le menu gauche de Supabase, cliquez sur **SQL Editor**.
-2. Cliquez sur **+ New query**.
-3. Ouvrez le fichier `supabase/schema.sql` de ce projet, copiez **tout son contenu** et collez-le dans l’éditeur SQL de Supabase.
-4. Cliquez sur **Run** (en bas à droite).
-5. Vous devez voir `Success. No rows returned`.
-6. Cliquez sur **Table Editor** dans le menu gauche de Supabase : vous verrez immédiatement vos 20 tables (`organizations`, `stores`, `users`, `products`, `sales`, `subscription_payments`, `contact_messages`, etc.) exactement comme dans phpMyAdmin !
+### B. Créer les 21 tables en 1 clic (SQL Editor)
+1. Dans le menu gauche de Supabase, ouvrez **SQL Editor** → **+ New query**.
+2. Ouvrez le fichier `supabase/schema.sql` de ce projet, sélectionnez **tout** le texte, copiez et collez dans Supabase.
+3. Cliquez sur **Run**. Vous devez obtenir `Success. No rows returned`.
+4. Vérifiez dans **Table Editor** : vos tables (`organizations`, `stores`, `users`, `products`, `sales`, `subscription_payments`, `login_attempts`, `platform_owner`, etc.) sont prêtes.
 
-### C. Récupérer le lien de connexion (`DATABASE_URL`)
-> **Très important pour Vercel :** Vercel utilise des fonctions Serverless (courtes et nombreuses). Utilisez le **Connection Pooler** de Supabase (port `6543`) plutôt que la connexion directe IPv6.
-
-1. En haut de Supabase, cliquez sur le bouton **Connect** (ou allez dans **Project Settings → Database**).
-2. Choisissez **Connection String → Type: URI**.
-3. Sélectionnez l’onglet **Transaction pooler** (port `6543`, hôte du type `aws-0-eu-central-1.pooler.supabase.com`).
-4. Copiez l’URL complète et remplacez `[YOUR-PASSWORD]` par votre mot de passe Supabase :
+### C. Récupérer le lien `DATABASE_URL` pour Vercel
+> **Important pour Vercel :** utilisez le **Transaction pooler (port `6543`)** et non la connexion directe IPv6.
+1. Dans Supabase, cliquez sur **Connect** (en haut) → **Connection String → URI → Transaction pooler**.
+2. Remplacez `[YOUR-PASSWORD]` par votre mot de passe Supabase :
    ```text
    postgresql://postgres.abcdefghijkl:VOTRE_MOT_DE_PASSE@aws-0-eu-central-1.pooler.supabase.com:6543/postgres
    ```
-   *(Astuce : si vous testez depuis un serveur longue durée ou VS Code en local, le Session pooler port `5432` ou Transaction pooler port `6543` fonctionnent tous les deux).*
 
 ---
 
-## 3. Étape 2 — Configurer FeexPay (Mobile Money & Cartes)
+## 3. Étape 2 — Sécurité : Limitation des tentatives de connexion (Anti-Brute-Force)
 
-**FeexPay** est un très bon choix pour l’Afrique de l’Ouest (Bénin, Togo, Côte d’Ivoire, Sénégal, etc.) :
-- Il centralise **MTN MoMo, Moov Money, Celtiis Cash, Orange Money, Wave et Cartes bancaires** sous une seule API.
-- Il fournit un **mode Sandbox gratuit** pour simuler des paiements avant d’encaisser de l’argent réel.
+Pour empêcher les robots ou pirates de tester des milliers de mots de passe en boucle :
+- La table SQL `login_attempts` (compatible SQLite & Supabase PostgreSQL) enregistre chaque échec de connexion par adresse IP et email (`src/server/auth.ts`).
+- **Règle appliquée :**
+  - Maximum **5 tentatives échouées** sur une fenêtre de 15 minutes (sur `/api/auth/login` et `/api/super-admin/login`).
+  - Dès la 5ᵉ erreur, le serveur renvoie le code HTTP **`429 Too Many Requests`** avec l’en-tête `Retry-After` et bloque la connexion pendant **15 minutes**.
+  - Avant le blocage, l’utilisateur voit exactement combien de tentatives lui restent.
+  - Dès qu’une connexion réussit, le compteur de ce compte est automatiquement remis à zéro (`clearRateLimit`).
 
-### A. Récupérer vos clés FeexPay
-1. Créez un compte marchand sur [https://feexpay.me](https://feexpay.me) (ou le portail développeur FeexPay).
-2. Récupérez :
-   - Votre **Shop ID** (`FEEXPAY_SHOP_ID`)
-   - Votre **Clé API / Token Bearer** (`FEEXPAY_API_KEY`)
-3. Choisissez le mode :
-   - `FEEXPAY_MODE=sandbox` pour vos tests gratuits.
-   - `FEEXPAY_MODE=live` quand votre compte marchand est validé pour la production.
+---
 
-### B. Comment fonctionne le flux FeexPay dans FrigoGest ?
-1. Un client ouvre **Administration → Abonnement & Paiements**, choisit *Croissance* ou *Entreprise*, sélectionne **FeexPay**, indique son opérateur et son numéro avec indicatif (ex : `2290197000000`).
-2. Le backend (`POST /api/billing/feexpay/initiate` dans `src/server/routes/authBillingRoutes.ts`) envoie un `RequestToPay` à FeexPay et crée une ligne `pending_validation` dans `subscription_payments` avec la référence FeexPay.
-3. Deux mécanismes activent automatiquement l’abonnement dès que le client valide son code secret :
-   - **Bouton « Vérifier statut »** (côté client ou Console Propriétaire) qui interroge directement l’API FeexPay (`GET /api/transactions/public/single/status/{reference}`).
-   - **Webhook FeexPay automatique** (`POST /api/webhooks/feexpay`) : configurez dans votre tableau de bord FeexPay l’URL de callback :
-     ```text
-     https://votre-projet.vercel.app/api/webhooks/feexpay?token=VOTRE_SECRET_WEBHOOK
+## 4. Étape 3 — Comment fonctionnent les API et les Paiements (FeexPay + Stripe)
+
+### A. Comment ajouter ou brancher une API dans ce projet ?
+En architecture Node.js / Express + React, une API tierce (Stripe, FeexPay, WhatsApp, SMS…) suit toujours **3 règles de sécurité** :
+1. **Les clés secrètes ne vont JAMAIS dans `src/components/`** (sinon n’importe quel visiteur peut les voler avec F12). Elles restent dans les variables d’environnement du serveur (`.env` en local, Vercel Environment Variables en ligne).
+2. **Le frontend appelle votre propre backend** (`/api/billing/stripe/initiate` ou `/api/billing/feexpay/initiate`).
+3. **Votre backend appelle l’API du fournisseur** avec `fetch(...)` et la clé secrète `Authorization: Bearer ...`, enregistre la référence en base de données, puis écoute le **Webhook** de confirmation.
+
+### B. Configurer Stripe (Cartes bancaires Visa / Mastercard / Apple Pay)
+Stripe permet à vos clients d’abonnement de payer par carte bancaire dans le monde entier, avec un **mode Test gratuit** (`sk_test_...`).
+1. Créez un compte sur [https://dashboard.stripe.com](https://dashboard.stripe.com).
+2. Activez le **Mode Test** (en haut à droite) → allez dans **Developers → API keys** → copiez la **Secret key** (`sk_test_...`).
+3. Dans `.env` (ou sur Vercel), ajoutez :
+   ```env
+   STRIPE_SECRET_KEY="sk_test_votre_cle_secrete"
+   STRIPE_CURRENCY="xof"
+   ```
+   *(Note : Stripe gère nativement le Franc CFA `xof` sans décimales, ou `eur` / `usd` si vous préférez facturer en Euro ou Dollar).*
+4. **Webhook Stripe automatique (recommandé en production) :**
+   - Dans Stripe Dashboard → **Developers → Webhooks → Add endpoint**.
+   - URL du endpoint : `https://votre-projet.vercel.app/api/webhooks/stripe`
+   - Événement à écouter : `checkout.session.completed` et `checkout.session.async_payment_succeeded`.
+   - Copiez le **Signing secret** (`whsec_...`) dans `STRIPE_WEBHOOK_SECRET`.
+   - FrigoGest vérifie la signature cryptographique HMAC-SHA256 (`Stripe-Signature` sur le `rawBody`) et revérifie la session directement auprès de l’API Stripe avant d’activer le plan !
+
+### C. Configurer FeexPay (Mobile Money Afrique de l’Ouest)
+1. Créez un compte sur [https://feexpay.me](https://feexpay.me).
+2. Récupérez `FEEXPAY_SHOP_ID` et `FEEXPAY_API_KEY`, choisissez `FEEXPAY_MODE="sandbox"` (test) ou `"live"` (réel).
+3. Webhook FeexPay : `https://votre-projet.vercel.app/api/webhooks/feexpay?token=VOTRE_FEEXPAY_WEBHOOK_SECRET`.
+
+---
+
+## 5. Cours — Les différents types d’API & Intégrations vs MCP
+
+### Les 5 grands types d’API à connaître
+1. **API REST (HTTP + JSON)** — *Utilisée par FrigoGest, FeexPay et Stripe.*
+   - On envoie une URL avec une méthode : `GET` (lire), `POST` (créer), `PATCH`/`PUT` (modifier), `DELETE` (supprimer).
+2. **Webhooks (API inversée)** — *Utilisés par FeexPay et Stripe pour confirmer un paiement.*
+   - Ce n’est plus vous qui appelez Stripe/FeexPay, c’est Stripe/FeexPay qui appelle votre URL `/api/webhooks/...` dès que le client a payé.
+3. **SDK (Bibliothèque prête à l’emploi)** — Ex : `@google/genai`, `pg`, `stripe`.
+   - Un paquet `npm` (ou `composer` en PHP) qui encapsule les requêtes HTTP pour vous éviter d’écrire les `fetch` à la main.
+4. **GraphQL** — Un seul endpoint `/graphql` où le client demande exactement les champs voulus.
+5. **RPC (Remote Procedure Call)** — Appeler directement une fonction distante par son nom (ex : `ProvisionFirebase`, `gRPC`, `tRPC`).
+
+### Différence entre Intégration classique et MCP (Model Context Protocol)
+- **Intégration classique (API / SDK / Webhook)** : C’est un branchement codé par le développeur dans l’application pour relier deux logiciels (ex : *FrigoGest ↔ Supabase* ou *FrigoGest ↔ Stripe*). Elle s’exécute de manière fixe et déterministe pour vos utilisateurs finaux.
+- **MCP (Model Context Protocol)** : C’est un standard ouvert créé pour permettre à un **assistant IA (comme dans VS Code, Claude Desktop ou Cursor)** de se connecter à vos outils (GitHub, Supabase, fichiers locaux) afin de *lire des tables, inspecter le code ou exécuter des actions pendant que vous développez*.
+  - En résumé : **les API/Intégrations font tourner votre application pour vos clients** ; **le MCP aide un assistant IA à travailler avec vous dans votre éditeur de code**.
+
+---
+
+## 6. Étape 4 — Retrouver et modifier vos codes dans VS Code (Pas à pas)
+
+Si vous ne savez pas comment retrouver tous vos fichiers dans **VS Code** sur votre ordinateur, suivez ces 6 étapes simples :
+
+1. **Installez 3 outils gratuits sur votre PC :**
+   - [Visual Studio Code](https://code.visualstudio.com/)
+   - [Node.js LTS (v20 ou v22)](https://nodejs.org/)
+   - [Git](https://git-scm.com/)
+2. **Téléchargez votre projet depuis GitHub :**
+   - Ouvrez un terminal (ou Git Bash) dans votre dossier `Documents` et tapez :
+     ```bash
+     git clone https://github.com/VOTRE_COMPTE/VOTRE_DEPOT_FRIGOGEST.git
      ```
-     *(Le serveur re-vérifie toujours le vrai statut et le montant auprès de l’API FeexPay avant d’activer un plan — aucune fraude possible).*
+   - *(Ou sur GitHub, cliquez sur le bouton vert **<> Code → Download ZIP**, décompressez le dossier sur votre Bureau).*
+3. **Ouvrez le dossier dans VS Code :**
+   - Lancez VS Code → menu **File → Open Folder…** (Fichier → Ouvrir le dossier) → choisissez le dossier `FrigoGest` (celui qui contient `package.json`).
+4. **Où trouver vos fichiers dans la barre de gauche (Explorer) ?**
+   - `src/components/` → Toutes les pages visibles (Vitrine, Caisse POS, Stocks, Admin, SuperAdmin).
+   - `src/server/` → Tout le backend (routes API, connexion base `db.ts`, sécurité `auth.ts`, paiements `helpers.ts`).
+   - `supabase/schema.sql` → Le fichier SQL des tables PostgreSQL.
+   - *(Astuce VS Code : appuyez sur **`Ctrl + P`** et tapez le nom d’un fichier, ex : `AdminModule`, pour l’ouvrir en 1 seconde !)*
+5. **Installer et tester sur votre PC :**
+   - Dans VS Code, ouvrez le terminal intégré avec **`Ctrl + ù`** (ou menu **Terminal → New Terminal**).
+   - Tapez une seule fois :
+     ```bash
+     npm install
+     ```
+   - Créez votre fichier `.env` en copiant `.env.example`, puis collez votre `DATABASE_URL` Supabase et `FRIGOGEST_SESSION_SECRET`.
+   - Lancez le projet en local :
+     ```bash
+     npm run dev
+     ```
+   - Ouvrez `http://localhost:3000` dans votre navigateur : vos modifications apparaissent dès que vous sauvegardez !
+6. **Envoyer vos modifications sur GitHub et Vercel :**
+   - Dans le terminal VS Code (ou l’icône Source Control à gauche) :
+     ```bash
+     git add .
+     git commit -m "Mise a jour personnalisee"
+     git push
+     ```
+   - Vercel détecte le `git push` et met automatiquement votre site en ligne en ~30 secondes.
+
+*(Bonus sans installation : sur GitHub, appuyez simplement sur la touche **`.`** (point) de votre clavier pour ouvrir **github.dev**, un VS Code directement dans votre navigateur).*
 
 ---
 
-## 4. Étape 3 — Déployer sur Vercel (Gratuit pour tester en ligne)
+## 7. Récapitulatif des Variables d’Environnement (Vercel & `.env`)
 
-1. Envoyez votre code sur un dépôt **GitHub** (privé ou public).
-2. Connectez-vous sur [https://vercel.com](https://vercel.com) → **Add New → Project**.
-3. Sélectionnez votre dépôt GitHub `FrigoGest`.
-4. Vérifiez les réglages de build :
-   - **Framework Preset** : `Vite` (ou `Other`)
-   - **Root Directory** : laissez vide (`./`) — **ne sélectionnez ni `src` ni `public`**.
-   - **Build Command** : `npm run build`
-   - **Output Directory** : `dist`
-5. Ouvrez **Environment Variables** et ajoutez ces variables :
-
-| Variable (Key) | Valeur (Value) | Obligatoire ? |
+| Variable | Rôle | Exemple |
 |---|---|---|
-| `DATABASE_URL` | Votre URI Supabase Transaction Pooler (`postgresql://...`) | **Oui** |
-| `FRIGOGEST_SESSION_SECRET` | Une phrase secrète longue (32+ caractères aléatoires) | **Oui** |
-| `FRIGOGEST_SUPER_ADMIN_KEY` | Mot de passe maître pour ouvrir la Console Propriétaire (`/super-admin`) | Recommandé |
-| `FEEXPAY_MODE` | `sandbox` (pour tests) ou `live` (en production) | Pour FeexPay |
-| `FEEXPAY_SHOP_ID` | Votre ID boutique FeexPay | Pour FeexPay |
-| `FEEXPAY_API_KEY` | Votre clé API secrète FeexPay | Pour FeexPay |
-| `FEEXPAY_WEBHOOK_SECRET` | Un mot de passe aléatoire pour sécuriser `/api/webhooks/feexpay` | Recommandé |
-
-6. Cliquez sur **Deploy**.
-7. Une fois terminé, ouvrez `https://votre-projet.vercel.app/api/health` dans votre navigateur :
-   - Si tout est bon, vous verrez : `{"ok":true,"engine":"postgresql","timestamp":"..."}`.
-
----
-
-## 5. Étape 4 — Travailler vous-même avec VS Code & GitHub
-
-### Option A : Sur votre ordinateur avec VS Code
-1. Installez **Node.js (v20 ou v22)** et **Git**.
-2. Clonez votre dépôt :
-   ```bash
-   git clone https://github.com/VOTRE_COMPTE/VOTRE_REPO.git
-   cd VOTRE_REPO
-   npm install
-   ```
-3. Copiez `.env.example` en `.env` :
-   ```bash
-   cp .env.example .env
-   ```
-   Remplissez `DATABASE_URL`, `FRIGOGEST_SESSION_SECRET`, etc. dans `.env` (ce fichier reste local sur votre PC et n’est jamais envoyé sur GitHub).
-4. Lancez le projet en local :
-   ```bash
-   npm run dev
-   ```
-   Ouvrez `http://localhost:3000`.
-5. Pour envoyer vos modifications en ligne :
-   ```bash
-   git add .
-   git commit -m "Ma modification"
-   git push
-   ```
-   Vercel redéploie automatiquement la nouvelle version en ~30 secondes.
-
-### Option B : Modifier en ligne sans rien installer (`github.dev`)
-1. Ouvrez votre dépôt sur `github.com`.
-2. Appuyez simplement sur la touche **`.` (point)** de votre clavier.
-3. Un **VS Code complet dans le navigateur** s’ouvre gratuitement !
-4. Modifiez vos fichiers, puis cliquez sur l’icône **Contrôle de code source** à gauche → entrez un message → **Commit & Push** → Vercel met à jour votre site automatiquement.
+| `DATABASE_URL` | URI PostgreSQL Supabase (Transaction Pooler port `6543`) | `postgresql://postgres.xxx:MDP@aws-0-eu-central-1.pooler.supabase.com:6543/postgres` |
+| `FRIGOGEST_SESSION_SECRET` | Secret HMAC pour signer les sessions (32+ caractères) | `MonSecretFrigoGest2026SuperSolide99!` |
+| `FRIGOGEST_SUPER_ADMIN_KEY` | Clé maîtresse Console Propriétaire (optionnel si compte SQL créé) | `AdminMasterFrigo2026#` |
+| `FEEXPAY_MODE` | `sandbox` (test) ou `live` (production) | `sandbox` |
+| `FEEXPAY_SHOP_ID` | ID boutique marchand FeexPay | `65f1a...` |
+| `FEEXPAY_API_KEY` | Clé secrète API FeexPay | `fp_...` |
+| `FEEXPAY_WEBHOOK_SECRET` | Secret pour sécuriser `/api/webhooks/feexpay` | `webhook_feex_secret_123` |
+| `STRIPE_SECRET_KEY` | Clé secrète Stripe (`sk_test_...` ou `sk_live_...`) | `sk_test_51...` |
+| `STRIPE_WEBHOOK_SECRET` | Secret signature Webhook Stripe (`whsec_...`) | `whsec_...` |
+| `STRIPE_CURRENCY` | Devise envoyée à Stripe (`xof`, `eur` ou `usd`) | `xof` |
 
 ---
 
-## 6. Cartographie complète des fichiers du projet
+## 8. Comment migrer vers Laravel / PHP plus tard ?
 
-| Fichier / Dossier | Rôle exact |
-|---|---|
-| `api/index.ts` | Point d’entrée Serverless utilisé par **Vercel** pour exécuter toutes les routes `/api/*`. |
-| `vercel.json` | Règles de routage Vercel (`/api/*` vers `api/index.ts`, fichiers PWA/manifest, SPA fallback). |
-| `server.ts` | Serveur local Express + Vite utilisé pour `npm run dev` (VS Code, Render, VPS). |
-| `supabase/schema.sql` | Script SQL complet de création des 20 tables PostgreSQL à exécuter dans Supabase. |
-| `.env.example` | Modèle des variables d’environnement à copier dans `.env` ou sur Vercel. |
-| `src/server/db.ts` | Adaptateur double-moteur : utilise **PostgreSQL (`pg`)** si `DATABASE_URL` est défini, sinon **SQLite** en local. |
-| `src/server/auth.ts` | Hashage de mots de passe (`scrypt`), jetons HMAC signés, middleware `requireAuth`, `requireSuperAdmin` et `logAudit`. |
-| `src/server/lib/helpers.ts` | Quotas des plans (`decouverte`/`croissance`/`entreprise`), config FeexPay & vérification transaction `verifyAndSyncFeexPayReference`. |
-| `src/server/routes.ts` | Routeur principal `/api` qui assemble les 5 modules backend. |
-| `src/server/routes/authBillingRoutes.ts` | Inscription, connexion, points de vente, onboarding, FeexPay (`initiate`, `verify`, `webhook`), demandes manuelles. |
-| `src/server/routes/catalogStockRoutes.ts` | Tableau de bord, catégories, unités, produits/conditionnements, mouvements de stock & inventaires. |
-| `src/server/routes/ordersSalesRoutes.ts` | Fournisseurs, commandes & réceptions, Caisse POS, ventes & clients à crédit. |
-| `src/server/routes/financeAdminRoutes.ts` | Écarts de caisse, dépenses, rapports, import/export Excel `.xlsx`, utilisateurs & sauvegarde JSON. |
-| `src/server/routes/superAdminRoutes.ts` | Routes Console Propriétaire SaaS (vue globale, gestion commerces, validation paiements, messages). |
-| `src/api/client.ts` | Client HTTP frontend (gère les appels `/api`, le token JWT/HMAC et le mode hors-ligne). |
-| `src/types.ts` | Interfaces TypeScript partagées (Produits, Ventes, Abonnements, FeexPay, SuperAdmin). |
-| `src/App.tsx` | Routeur principal de l’interface (Site Vitrine → Connexion → Espace Commerce → Console Propriétaire). |
-| `src/components/VitrinePage.tsx` | Page vitrine publique, présentation, calculateur démo, tarifs et formulaire de contact. |
-| `src/components/AuthScreen.tsx` | Écran de connexion / inscription et assistant de démarrage en 3 étapes. |
-| `src/components/DashboardModule.tsx` | Tableau de bord KPI du gérant (CA, bénéfice net, alertes stock, graphique). |
-| `src/components/CatalogModule.tsx` | Catalogue poissons/produits (prix achat/vente kg et carton, conditionnements). |
-| `src/components/StocksModule.tsx` | Entrées/sorties manuelles, pertes/avaries et inventaire physique. |
-| `src/components/OrdersModule.tsx` | Commandes fournisseurs, réceptions partielles/totales et dettes fournisseurs. |
-| `src/components/PosModule.tsx` | Caisse rapide (vente au kilo/carton/paquet, remises fidélité, crédits, impression ticket). |
-| `src/components/CustomersModule.tsx` | Fichier clients, plafonds de crédit et encaissement des créances. |
-| `src/components/FinanceModule.tsx` | Écarts sur recettes et journal des dépenses d’exploitation (glace, courant, transport). |
-| `src/components/ReportsExcelModule.tsx` | Rapports de rentabilité et import/export multi-feuilles Excel `.xlsx`. |
-| `src/components/AdminModule.tsx` | Administration du commerce : équipe, points de vente, paramètres, **Abonnement & Paiement FeexPay**. |
-| `src/components/SuperAdminModule.tsx` | **Console SaaS Propriétaire** (barre latérale, Vue d’ensemble, Commerces + tiroir latéral, Paiements, Messagerie). |
-
----
-
-## 7. Comment migrer vers Laravel / PHP plus tard (Hébergement PHP)
-
-Si vous décidez plus tard de réécrire le backend en **Laravel (PHP 8.2+)** sur un hébergement PHP classique (Hostinger, LWS, o2switch, VPS), **vous n’aurez rien à réinventer** :
-
-1. **Base de données (MySQL ou PostgreSQL)** :
-   - Les 20 tables de `supabase/schema.sql` se traduisent directement en **Migrations Laravel** (`php artisan make:migration`).
-   - Vous pouvez même garder Supabase (PostgreSQL) avec Laravel (`DB_CONNECTION=pgsql` dans le `.env` de Laravel) ou exporter vers MySQL/phpMyAdmin !
-2. **Modèles Eloquent (`app/Models/`)** :
-   - `Organization` (`hasMany Stores`, `hasMany SubscriptionPayments`)
-   - `Store` (`belongsTo Organization`, `hasMany Products`, `hasMany Sales`)
-   - `Product`, `StockMovement`, `Order`, `OrderItem`, `Sale`, `SaleItem`, `Customer`, `Expense`, `CashVariance`.
-3. **Authentification & Permissions (`Laravel Sanctum` + Middleware)** :
-   - `requireAuth` → `auth:sanctum` + vérification `user->is_active` et `organization->status !== 'suspended'`.
-   - `requirePermission('...')` → `Gate` ou middleware personnalisé lisant la colonne `permissions`.
-4. **Contrôleurs Laravel (`routes/api.php`)** :
-   - Gardez exactement les mêmes URLs (`/api/auth/login`, `/api/products`, `/api/sales`, `/api/billing/feexpay/initiate`, `/api/webhooks/feexpay`, etc.) et les mêmes formats JSON : **votre frontend React continuera de fonctionner sans aucune réécriture !**
-   - Utilisez `DB::transaction(function () { ... })` en Laravel là où nous utilisons `db.transaction(async (tx) => { ... })`.
-   - Pour FeexPay en Laravel, utilisez `Http::withToken(config('services.feexpay.key'))->post(...)` (le client HTTP Guzzle intégré à Laravel).
+Quand vous souhaiterez basculer le backend sur un hébergement PHP / **Laravel 11+** :
+1. **Base de données** : Les 21 tables de `supabase/schema.sql` deviennent directement vos migrations Laravel (`php artisan make:migration`). Vous pouvez garder Supabase PostgreSQL (`DB_CONNECTION=pgsql`) ou passer sur MySQL/phpMyAdmin.
+2. **Authentification & Rate Limit** : `requireAuth` → `Laravel Sanctum` ; `checkRateLimit` → `RateLimiter::attempt('login:'.$ip, 5, ...)` natif de Laravel.
+3. **API Paiements** : En Laravel, utilisez `Http::withToken(config('services.stripe.secret'))->asForm()->post('https://api.stripe.com/v1/checkout/sessions', ...)` (ou le package officiel `stripe/stripe-php` / `laravel/cashier`) en conservant les mêmes routes `/api/...` : **votre interface React continuera de fonctionner sans réécriture**.
 
 ---
 

@@ -63,7 +63,7 @@ function adaptSqlForPostgres(sql: string, forInsertId = false): string {
     forInsertId &&
     /^\s*INSERT\s+INTO\s+/i.test(out) &&
     !/\bRETURNING\b/i.test(out) &&
-    !/^\s*INSERT\s+INTO\s+(app_settings|platform_owner)\b/i.test(out)
+    !/^\s*INSERT\s+INTO\s+(app_settings|platform_owner|login_attempts)\b/i.test(out)
   ) {
     out = `${out.trim().replace(/;+$/, '')} RETURNING id`;
   }
@@ -579,6 +579,13 @@ async function initPostgresSchema(): Promise<void> {
       created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD HH24:MI:SS'),
       validated_at TEXT DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      attempt_key TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      first_attempt_at BIGINT NOT NULL DEFAULT 0,
+      locked_until BIGINT NOT NULL DEFAULT 0
+    );
   `);
 
   const orgCount = (await runner.get<{ c: number }>('SELECT COUNT(*) as c FROM organizations')) ?? { c: 0 };
@@ -965,6 +972,13 @@ async function initSqliteSchema(): Promise<void> {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       validated_at TEXT DEFAULT '',
       FOREIGN KEY (organization_id) REFERENCES organizations(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      attempt_key TEXT PRIMARY KEY,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      first_attempt_at INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER NOT NULL DEFAULT 0
     );
   `);
 

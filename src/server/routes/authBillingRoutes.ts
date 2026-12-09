@@ -5,8 +5,13 @@ import {
   type AuthedRequest,
   DEFAULT_ROLE_PERMISSIONS,
   type UserRole,
+  checkRateLimit,
+  clearRateLimit,
+  formatLockoutMessage,
+  getClientIp,
   hashPassword,
   logAudit,
+  recordFailedAttempt,
   requireAuth,
   requirePermission,
   revokeToken,
@@ -19,10 +24,14 @@ import {
   asyncHandler,
   checkOrgQuota,
   cleanStr,
+  computeStripeAmount,
   getBillingGateways,
   getFeexPayConfig,
   getOrgPlanAndUsage,
+  getStripeConfig,
   verifyAndSyncFeexPayReference,
+  verifyAndSyncStripeSession,
+  verifyStripeWebhookSignature,
 } from '../lib/helpers.ts';
 
 export const authBillingRouter = express.Router();
@@ -41,6 +50,18 @@ authBillingRouter.get(
 );
 
 const handleRegisterAccount = asyncHandler(async (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const regKey = `register:${ip}`;
+  const rl = await checkRateLimit(regKey, 10);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+    res.status(429).json({
+      error: formatLockoutMessage(rl.retryAfterSeconds),
+      retryAfterSeconds: rl.retryAfterSeconds,
+    });
+    return;
+  }
+
   const fullName = cleanStr(req.body?.fullName, 120);
   const email = cleanStr(req.body?.email, 160).toLowerCase();
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -52,6 +73,7 @@ const handleRegisterAccount = asyncHandler(async (req: Request, res: Response) =
   const billingCycle = req.body?.billingCycle === 'annual' ? 'annual' : 'monthly';
 
   if (!fullName || !email || !email.includes('@') || password.length < 6) {
+    await recordFailedAttempt(regKey, 10);
     res.status(400).json({ error: 'Veuillez saisir votre nom complet, un email valide et un mot de passe (6 caractères minimum).' });
     return;
   }
@@ -177,11 +199,28 @@ authBillingRouter.post('/auth/bootstrap', handleRegisterAccount);
 authBillingRouter.post(
   '/auth/login',
   asyncHandler(async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
     const email = cleanStr(req.body?.email, 160).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (!email || !password) {
       res.status(400).json({ error: 'Email et mot de passe requis.' });
+      return;
+    }
+
+    const ipRateKey = `login-ip:${ip}`;
+    const acctRateKey = `login:${ip}:${email}`;
+    const [ipRl, acctRl] = await Promise.all([
+      checkRateLimit(ipRateKey, 15),
+      checkRateLimit(acctRateKey, 5),
+    ]);
+    if (!ipRl.allowed || !acctRl.allowed) {
+      const waitSec = Math.max(ipRl.retryAfterSeconds, acctRl.retryAfterSeconds);
+      res.setHeader('Retry-After', String(waitSec));
+      res.status(429).json({
+        error: formatLockoutMessage(waitSec),
+        retryAfterSeconds: waitSec,
+      });
       return;
     }
 
@@ -201,7 +240,23 @@ authBillingRouter.post(
     );
 
     if (!user || !verifyPassword(password, user.password_hash)) {
-      res.status(401).json({ error: 'Identifiants incorrects.' });
+      const [ipState, acctState] = await Promise.all([
+        recordFailedAttempt(ipRateKey, 15),
+        recordFailedAttempt(acctRateKey, 5),
+      ]);
+      if (ipState.locked || acctState.locked) {
+        const waitSec = Math.max(ipState.retryAfterSeconds, acctState.retryAfterSeconds);
+        res.setHeader('Retry-After', String(waitSec));
+        res.status(429).json({
+          error: formatLockoutMessage(waitSec),
+          retryAfterSeconds: waitSec,
+        });
+        return;
+      }
+      res.status(401).json({
+        error: `Identifiants incorrects (${acctState.remainingAttempts} tentative${acctState.remainingAttempts > 1 ? 's' : ''} restante${acctState.remainingAttempts > 1 ? 's' : ''} avant blocage).`,
+        remainingAttempts: acctState.remainingAttempts,
+      });
       return;
     }
     if (user.is_active !== 1) {
@@ -219,6 +274,8 @@ authBillingRouter.post(
       });
       return;
     }
+
+    await clearRateLimit(acctRateKey);
 
     let permissions = DEFAULT_ROLE_PERMISSIONS[user.role];
     try {
@@ -426,6 +483,7 @@ authBillingRouter.get(
     const info = await getOrgPlanAndUsage(orgId);
     const payments = await db.all('SELECT * FROM subscription_payments WHERE organization_id = ? ORDER BY id DESC LIMIT 50', orgId);
     const feex = getFeexPayConfig();
+    const stripe = getStripeConfig();
 
     res.json({
       organization: info.org,
@@ -434,6 +492,7 @@ authBillingRouter.get(
       pricing: PLAN_PRICING,
       gateways: getBillingGateways(),
       feexpay: { configured: feex.configured, mode: feex.mode },
+      stripe: { configured: stripe.configured, mode: stripe.mode, currency: stripe.currency },
       payments,
     });
   })
@@ -456,7 +515,7 @@ authBillingRouter.post(
       return;
     }
 
-    const allowedChannels = ['feexpay', 'mtn_momo', 'moov_money', 'celtiis_cash', 'bank_transfer', 'manual'];
+    const allowedChannels = ['feexpay', 'stripe', 'mtn_momo', 'moov_money', 'celtiis_cash', 'bank_transfer', 'manual'];
     const paymentChannel = allowedChannels.includes(rawChannel) ? rawChannel : 'mtn_momo';
     const planId = rawPlan as 'croissance' | 'entreprise';
     const amount = billingCycle === 'annual' ? PLAN_PRICING[planId].annual : PLAN_PRICING[planId].monthly;
@@ -647,5 +706,184 @@ authBillingRouter.post(
       console.error('FeexPay Webhook Error:', err);
       res.status(200).json({ received: true, warning: err instanceof Error ? err.message : 'Verification skipped' });
     }
+  })
+);
+
+function resolveSafeOrigin(req: Request): string {
+  const candidates = [process.env.APP_URL, req.headers.origin];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      try {
+        const parsed = new URL(cand.trim());
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.origin;
+        }
+      } catch {
+        // ignore invalid origin
+      }
+    }
+  }
+  const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+  const proto = protoHeader === 'http' ? 'http' : 'https';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').split(',')[0].trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host) ? host : 'localhost:3000';
+  return `${proto}://${safeHost}`;
+}
+
+authBillingRouter.post(
+  '/billing/stripe/initiate',
+  requireAuth,
+  requirePermission('admin.manage'),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const stripe = getStripeConfig();
+    if (!stripe.configured) {
+      res.status(400).json({
+        error: 'Stripe n’est pas encore configuré sur le serveur (ajoutez STRIPE_SECRET_KEY dans votre .env ou sur Vercel).',
+      });
+      return;
+    }
+
+    const orgId = req.user!.organization_id;
+    const rawPlan = cleanStr(req.body?.plan, 30).toLowerCase();
+    const billingCycle = req.body?.billingCycle === 'annual' ? 'annual' : 'monthly';
+
+    if (rawPlan !== 'croissance' && rawPlan !== 'entreprise') {
+      res.status(400).json({ error: 'Choisissez un plan payant valide (Croissance ou Entreprise).' });
+      return;
+    }
+
+    const planId = rawPlan as 'croissance' | 'entreprise';
+    const amountFcfa = billingCycle === 'annual' ? PLAN_PRICING[planId].annual : PLAN_PRICING[planId].monthly;
+    const unitAmount = computeStripeAmount(amountFcfa, stripe.currency);
+    const origin = resolveSafeOrigin(req);
+
+    const form = new URLSearchParams();
+    form.set('mode', 'payment');
+    form.set('success_url', `${origin}/?stripe_session_id={CHECKOUT_SESSION_ID}`);
+    form.set('cancel_url', `${origin}/?stripe_cancelled=1`);
+    form.set('customer_email', req.user!.email);
+    form.set('line_items[0][price_data][currency]', stripe.currency);
+    form.set('line_items[0][price_data][unit_amount]', String(unitAmount));
+    form.set(
+      'line_items[0][price_data][product_data][name]',
+      `Abonnement FrigoGest — Plan ${PLAN_PRICING[planId].label} (${billingCycle === 'annual' ? 'Annuel' : 'Mensuel'})`
+    );
+    form.set('line_items[0][quantity]', '1');
+    form.set('metadata[organization_id]', String(orgId));
+    form.set('metadata[plan]', planId);
+    form.set('metadata[billing_cycle]', billingCycle);
+
+    const stripeResp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripe.secretKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+    });
+
+    const session = (await stripeResp.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!stripeResp.ok) {
+      const errObj = session?.error as Record<string, unknown> | undefined;
+      res.status(stripeResp.status).json({
+        error: String(errObj?.message || 'Stripe n’a pas pu créer la session de paiement.'),
+      });
+      return;
+    }
+
+    const sessionId = cleanStr(String(session?.id || ''), 140);
+    const checkoutUrl = typeof session?.url === 'string' ? session.url : '';
+    if (!sessionId || !checkoutUrl) {
+      res.status(502).json({ error: 'Réponse Stripe incomplète (session ou URL manquante).' });
+      return;
+    }
+
+    const insertRes = await db.run(
+      `INSERT INTO subscription_payments (
+        organization_id, plan, billing_cycle, amount, currency,
+        payment_channel, provider_reference, status, notes, created_by_name
+      ) VALUES (?, ?, ?, ?, 'FCFA', 'stripe', ?, 'pending_validation', ?, ?)`,
+      orgId,
+      planId,
+      billingCycle,
+      amountFcfa,
+      sessionId,
+      `Stripe Checkout (${stripe.mode}) · ${unitAmount} ${stripe.currency.toUpperCase()}`,
+      req.user!.full_name
+    );
+
+    const payment = await db.get('SELECT * FROM subscription_payments WHERE id = ?', insertRes.lastInsertRowid);
+    await logAudit(
+      req.user!.activeStoreId,
+      req.user,
+      'STRIPE_INITIATE',
+      'subscription_payment',
+      insertRes.lastInsertRowid,
+      `Stripe ${stripe.mode} · Session ${sessionId} (${amountFcfa} FCFA)`
+    );
+
+    res.status(201).json({
+      ok: true,
+      mode: stripe.mode,
+      sessionId,
+      checkoutUrl,
+      payment,
+      message: 'Page sécurisée Stripe Checkout prête. Ouvrez le lien pour régler par carte bancaire.',
+    });
+  })
+);
+
+authBillingRouter.post(
+  '/billing/stripe/verify/:sessionId',
+  requireAuth,
+  requirePermission('admin.manage'),
+  asyncHandler(async (req: AuthedRequest, res: Response) => {
+    const sessionId = cleanStr(req.params.sessionId, 140);
+    if (!sessionId) {
+      res.status(400).json({ error: 'Identifiant de session Stripe manquant.' });
+      return;
+    }
+    try {
+      const result = await verifyAndSyncStripeSession(sessionId, req.user!.organization_id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Vérification Stripe impossible.' });
+    }
+  })
+);
+
+authBillingRouter.post(
+  '/webhooks/stripe',
+  asyncHandler(async (req: Request, res: Response) => {
+    const stripe = getStripeConfig();
+    if (stripe.webhookSecret) {
+      const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+      const sigHeader = String(req.headers['stripe-signature'] || '');
+      if (!rawBody || !verifyStripeWebhookSignature(rawBody, sigHeader, stripe.webhookSecret)) {
+        res.status(401).json({ error: 'Signature Stripe Webhook invalide.' });
+        return;
+      }
+    }
+
+    const eventType = String(req.body?.type || '');
+    const obj = req.body?.data?.object as Record<string, unknown> | undefined;
+    const sessionId = cleanStr(String(obj?.id || ''), 140);
+
+    if (
+      (eventType === 'checkout.session.completed' || eventType === 'checkout.session.async_payment_succeeded') &&
+      sessionId
+    ) {
+      try {
+        const result = await verifyAndSyncStripeSession(sessionId);
+        res.status(200).json({ received: true, status: result.remoteStatus });
+        return;
+      } catch (err) {
+        console.error('Stripe Webhook Error:', err);
+        res.status(200).json({ received: true, warning: err instanceof Error ? err.message : 'Verification skipped' });
+        return;
+      }
+    }
+
+    res.status(200).json({ received: true });
   })
 );

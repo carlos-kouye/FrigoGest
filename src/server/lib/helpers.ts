@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { db } from '../db.ts';
 
@@ -68,8 +69,64 @@ export function getFeexPayConfig() {
   };
 }
 
+export function getStripeConfig() {
+  const secretKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+  const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+  const rawCurrency = (process.env.STRIPE_CURRENCY || 'xof').trim().toLowerCase();
+  const currency: 'xof' | 'eur' | 'usd' =
+    rawCurrency === 'eur' || rawCurrency === 'usd' ? rawCurrency : 'xof';
+  const mode: 'sandbox' | 'live' = secretKey.startsWith('sk_live_') ? 'live' : 'sandbox';
+  return {
+    configured: secretKey.startsWith('sk_'),
+    secretKey,
+    webhookSecret,
+    currency,
+    mode,
+  };
+}
+
+export function computeStripeAmount(amountFcfa: number, currency: 'xof' | 'eur' | 'usd'): number {
+  if (currency === 'eur') {
+    return Math.max(100, Math.round((amountFcfa / 655.957) * 100));
+  }
+  if (currency === 'usd') {
+    return Math.max(100, Math.round((amountFcfa / 605) * 100));
+  }
+  // XOF is a zero-decimal currency in Stripe
+  return Math.max(100, Math.round(amountFcfa));
+}
+
+export function verifyStripeWebhookSignature(rawBody: Buffer, sigHeader: string, webhookSecret: string): boolean {
+  if (!rawBody || !sigHeader || !webhookSecret) return false;
+  const parts = sigHeader.split(',').map((p) => p.trim());
+  let timestamp = '';
+  const v1Sigs: string[] = [];
+  for (const part of parts) {
+    const [k, v] = part.split('=');
+    if (k === 't' && v) timestamp = v;
+    if (k === 'v1' && v) v1Sigs.push(v);
+  }
+  const tsNum = Number(timestamp);
+  if (!Number.isFinite(tsNum) || v1Sigs.length === 0) return false;
+  if (Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) return false;
+
+  const signedPayload = `${timestamp}.${rawBody.toString('utf8')}`;
+  const expectedHex = crypto.createHmac('sha256', webhookSecret).update(signedPayload, 'utf8').digest('hex');
+  const expectedBuf = Buffer.from(expectedHex, 'hex');
+
+  return v1Sigs.some((sig) => {
+    try {
+      const sigBuf = Buffer.from(sig, 'hex');
+      return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function getBillingGateways() {
   const feex = getFeexPayConfig();
+  const stripe = getStripeConfig();
   return [
     {
       id: 'feexpay',
@@ -80,6 +137,16 @@ export function getBillingGateways() {
       description: feex.configured
         ? `Passerelle FeexPay connectée en mode ${feex.mode === 'live' ? 'Production (Live)' : 'Sandbox (Test gratuit)'}. Validation automatique par API et Webhook.`
         : 'Agrégateur officiel MTN MoMo, Moov Money, Celtiis, Orange Money & Cartes. Ajoutez FEEXPAY_SHOP_ID et FEEXPAY_API_KEY pour activer le paiement direct.',
+    },
+    {
+      id: 'stripe',
+      label: 'Stripe (Carte bancaire / Apple Pay)',
+      region: 'International · Visa, Mastercard, Cartes virtuelles',
+      mode: stripe.configured ? (stripe.mode === 'live' ? 'live_api' : 'sandbox_api') : 'ready_for_api',
+      liveAutomated: stripe.configured,
+      description: stripe.configured
+        ? `Stripe Checkout connecté en mode ${stripe.mode === 'live' ? 'Production (Live)' : 'Test (sk_test)'} · Devise ${stripe.currency.toUpperCase()}.`
+        : 'Paiement par carte bancaire internationale via Stripe Checkout. Ajoutez STRIPE_SECRET_KEY sur le serveur pour activer.',
     },
     {
       id: 'mtn_momo',
@@ -264,5 +331,93 @@ export async function verifyAndSyncFeexPayReference(reference: string, expectedO
     payment: updatedPayment,
     organization: updatedOrg,
     raw: payload,
+  };
+}
+
+export async function verifyAndSyncStripeSession(sessionId: string, expectedOrgId?: number) {
+  const stripe = getStripeConfig();
+  if (!stripe.configured) {
+    throw new Error('Passerelle Stripe non configurée sur le serveur.');
+  }
+
+  const paymentRow = await db.get<{
+    id: number;
+    organization_id: number;
+    plan: PlanId;
+    billing_cycle: 'monthly' | 'annual';
+    amount: number;
+    status: string;
+    provider_reference: string;
+  }>('SELECT * FROM subscription_payments WHERE provider_reference = ? ORDER BY id DESC LIMIT 1', sessionId);
+
+  if (!paymentRow) {
+    throw new Error('Session Stripe introuvable dans le journal des souscriptions.');
+  }
+  if (expectedOrgId !== undefined && paymentRow.organization_id !== expectedOrgId) {
+    throw new Error('Transaction Stripe non autorisée pour cette organisation.');
+  }
+
+  const resp = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${stripe.secretKey}`,
+    },
+  });
+  const session = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!resp.ok) {
+    const errObj = session?.error as Record<string, unknown> | undefined;
+    throw new Error(String(errObj?.message || 'Impossible de vérifier la session auprès de Stripe.'));
+  }
+
+  const paymentStatus = String(session?.payment_status || '').toLowerCase();
+  const sessionStatus = String(session?.status || '').toLowerCase();
+  const expectedUnitAmount = computeStripeAmount(paymentRow.amount, stripe.currency);
+  const remoteAmountTotal = Number(session?.amount_total ?? expectedUnitAmount);
+
+  if (paymentStatus === 'paid' && sessionStatus === 'complete' && paymentRow.status === 'pending_validation') {
+    if (Number.isFinite(remoteAmountTotal) && remoteAmountTotal < expectedUnitAmount) {
+      throw new Error(`Montant Stripe reçu (${remoteAmountTotal}) inférieur au montant attendu (${expectedUnitAmount}).`);
+    }
+    const nowDate = todayISO();
+    const durationDays = paymentRow.billing_cycle === 'annual' ? 365 : 30;
+    const periodEnd = addDaysISO(nowDate, durationDays);
+
+    await db.transaction(async (tx) => {
+      await tx.run(
+        `UPDATE subscription_payments
+         SET status = 'paid', period_start = ?, period_end = ?, validated_by = 'Stripe Auto',
+             validated_at = datetime('now')
+         WHERE id = ? AND status = 'pending_validation'`,
+        nowDate,
+        periodEnd,
+        paymentRow.id
+      );
+      await tx.run(
+        `UPDATE organizations
+         SET plan = ?, billing_cycle = ?, plan_expires_at = ?, status = 'active'
+         WHERE id = ?`,
+        paymentRow.plan,
+        paymentRow.billing_cycle,
+        periodEnd,
+        paymentRow.organization_id
+      );
+    });
+  } else if (sessionStatus === 'expired' && paymentRow.status === 'pending_validation') {
+    await db.run(
+      `UPDATE subscription_payments
+       SET status = 'cancelled', validated_by = 'Stripe Auto', validated_at = datetime('now'),
+           notes = 'Session Stripe expirée sans règlement'
+       WHERE id = ?`,
+      paymentRow.id
+    );
+  }
+
+  const updatedPayment = await db.get('SELECT * FROM subscription_payments WHERE id = ?', paymentRow.id);
+  const updatedOrg = await db.get('SELECT id, name, plan, status, billing_cycle, plan_expires_at FROM organizations WHERE id = ?', paymentRow.organization_id);
+
+  return {
+    remoteStatus: paymentStatus === 'paid' ? 'PAID' : sessionStatus.toUpperCase() || 'OPEN',
+    payment: updatedPayment,
+    organization: updatedOrg,
   };
 }

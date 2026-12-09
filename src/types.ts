@@ -303,6 +303,7 @@ export type SubscriptionPlan = 'decouverte' | 'croissance' | 'entreprise';
 export type BillingCycle = 'monthly' | 'annual';
 export type PaymentChannel =
   | 'feexpay'
+  | 'stripe'
   | 'mtn_momo'
   | 'moov_money'
   | 'celtiis_cash'
@@ -364,6 +365,7 @@ export interface BillingSubscriptionInfo {
   pricing: Record<SubscriptionPlan, { label: string; monthly: number; annual: number; currency: string }>;
   gateways: BillingGatewayInfo[];
   feexpay?: { configured: boolean; mode: 'sandbox' | 'live' };
+  stripe?: { configured: boolean; mode: 'sandbox' | 'live'; currency: string };
   payments: SubscriptionPayment[];
 }
 
@@ -444,6 +446,7 @@ export interface SuperAdminOverview {
     verifiedBillingRevenue: number;
   };
   feexpay?: { configured: boolean; mode: 'sandbox' | 'live' };
+  stripe?: { configured: boolean; mode: 'sandbox' | 'live'; currency: string };
   organizations: OrganizationSummary[];
   messages: ContactLead[];
   subscriptionPayments: SubscriptionPayment[];

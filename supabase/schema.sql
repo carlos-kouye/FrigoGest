@@ -348,6 +348,13 @@ CREATE TABLE IF NOT EXISTS subscription_payments (
   validated_at TEXT DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS login_attempts (
+  attempt_key TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  first_attempt_at BIGINT NOT NULL DEFAULT 0,
+  locked_until BIGINT NOT NULL DEFAULT 0
+);
+
 -- Organisation & Dépôt par défaut
 INSERT INTO organizations (id, name, plan, status, onboarding_completed)
 VALUES (1, 'Espace Principal FrigoGest', 'decouverte', 'active', 1)

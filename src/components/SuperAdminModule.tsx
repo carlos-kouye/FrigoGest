@@ -9,6 +9,7 @@ import {
   Clock,
   CreditCard,
   Download,
+  FileText,
   Inbox,
   KeyRound,
   LayoutDashboard,
@@ -74,6 +75,7 @@ const LEAD_STATUS_LABELS: Record<ContactLead['status'], string> = {
 
 const CHANNEL_LABELS: Record<string, string> = {
   feexpay: 'FeexPay (Auto)',
+  stripe: 'Stripe (Carte)',
   mtn_momo: 'MTN MoMo',
   moov_money: 'Moov Money',
   celtiis_cash: 'Celtiis Cash',
@@ -423,6 +425,25 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     }
   }
 
+  async function handleVerifyStripePayment(paymentId: number) {
+    setBusyPaymentId(paymentId);
+    try {
+      const res = await ownerFetch<{ remoteStatus: string }>(`/super-admin/subscription-payments/${paymentId}/verify-stripe`, {
+        method: 'POST',
+      });
+      if (res.remoteStatus === 'PAID') {
+        toast.success('Paiement confirmé via Stripe et formule activée !');
+      } else {
+        toast.info(`Statut Stripe actuel : ${res.remoteStatus}`);
+      }
+      await loadOverview();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Impossible de joindre Stripe.');
+    } finally {
+      setBusyPaymentId(null);
+    }
+  }
+
   async function handleUpdateLeadStatus(leadId: number, nextStatus: ContactLead['status']) {
     setBusyLeadId(leadId);
     try {
@@ -575,6 +596,27 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
       ])
     );
     toast.success('Export CSV des commerces téléchargé.');
+  }
+
+  async function handleDownloadCoursePdf() {
+    try {
+      const response = await fetch('/Cours_Complet_FrigoGest.pdf');
+      if (!response.ok) {
+        throw new Error('Impossible de récupérer le document PDF.');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Cours_Complet_FrigoGest.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Cours complet PDF téléchargé.');
+    } catch {
+      toast.error('Le téléchargement du PDF a échoué.');
+    }
   }
 
   // ============================================================================
@@ -749,6 +791,20 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                 </button>
               </form>
             )}
+
+            <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Documentation &amp; cours complet (API, MCP, Supabase, Laravel)
+              </span>
+              <button
+                type="button"
+                onClick={handleDownloadCoursePdf}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Cours PDF</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -808,19 +864,26 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
     <div className="flex flex-col h-full bg-white dark:bg-[#081528] border-r border-slate-200 dark:border-slate-800">
       <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800/80">
         <FrigoGestLogo />
-        <div className="mt-2.5 flex items-center justify-between gap-2">
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Console Propriétaire</span>
-          <span
-            className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
-              overview?.feexpay?.configured
-                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-            }`}
-          >
-            {overview?.feexpay?.configured
-              ? `FeexPay ${overview.feexpay.mode === 'live' ? 'Live' : 'Sandbox'}`
-              : 'Mode Manuel'}
-          </span>
+          <div className="flex items-center gap-1">
+            <span
+              className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                overview?.feexpay?.configured
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              {overview?.feexpay?.configured
+                ? `FeexPay ${overview.feexpay.mode === 'live' ? 'Live' : 'Test'}`
+                : 'Manuel'}
+            </span>
+            {overview?.stripe?.configured && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800">
+                Stripe {overview.stripe.mode === 'live' ? 'Live' : 'Test'}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -872,6 +935,15 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
           </div>
           <ThemeToggle />
         </div>
+
+        <button
+          type="button"
+          onClick={handleDownloadCoursePdf}
+          className="w-full px-3 py-2 rounded-lg text-xs font-semibold bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/60 inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+        >
+          <FileText className="w-3.5 h-3.5" />
+          <span>Cours Développeur (PDF)</span>
+        </button>
 
         <div className="grid grid-cols-2 gap-2">
           <button
@@ -1071,7 +1143,17 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                                 onClick={() => handleVerifyFeexPayPayment(p.id)}
                                 className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 cursor-pointer disabled:opacity-50"
                               >
-                                Vérifier API
+                                Vérifier FeexPay
+                              </button>
+                            )}
+                            {p.payment_channel === 'stripe' && p.provider_reference && (
+                              <button
+                                type="button"
+                                disabled={busyPaymentId === p.id}
+                                onClick={() => handleVerifyStripePayment(p.id)}
+                                className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 cursor-pointer disabled:opacity-50"
+                              >
+                                Vérifier Stripe
                               </button>
                             )}
                             <button
@@ -1504,6 +1586,16 @@ export function SuperAdminModule({ onBackToVitrine }: SuperAdminModuleProps) {
                                       className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold cursor-pointer disabled:opacity-50"
                                     >
                                       FeexPay API
+                                    </button>
+                                  )}
+                                  {p.payment_channel === 'stripe' && p.provider_reference && (
+                                    <button
+                                      type="button"
+                                      disabled={busyPaymentId === p.id}
+                                      onClick={() => handleVerifyStripePayment(p.id)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      Stripe API
                                     </button>
                                   )}
                                   <button
