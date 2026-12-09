@@ -6,8 +6,26 @@ import { Pool, types as pgTypes, type PoolClient } from 'pg';
 pgTypes.setTypeParser(20, (val: string) => Number(val));
 pgTypes.setTypeParser(1700, (val: string) => Number(val));
 
-const PG_URL = (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '').trim();
-export const isPostgres = PG_URL.startsWith('postgres://') || PG_URL.startsWith('postgresql://');
+function resolvePostgresUrl(): string {
+  const candidates = [
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.SUPABASE_DB_URL,
+    process.env.SUPABASE_POSTGRES_URL,
+    process.env.POSTGRES_URL_NON_POOLING,
+  ];
+  for (const val of candidates) {
+    const trimmed = (val || '').trim();
+    if (trimmed.startsWith('postgres://') || trimmed.startsWith('postgresql://')) {
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+const PG_URL = resolvePostgresUrl();
+export const isPostgres = PG_URL.length > 0;
 
 export interface RunResult {
   changes: number;
@@ -71,11 +89,21 @@ function adaptSqlForPostgres(sql: string, forInsertId = false): string {
   return out;
 }
 
+function sanitizeRemotePgUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    u.searchParams.delete('sslmode');
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 function getPgPool(): Pool {
   if (!globalThis._frigogestPgPool) {
     const isLocal = PG_URL.includes('localhost') || PG_URL.includes('127.0.0.1');
     globalThis._frigogestPgPool = new Pool({
-      connectionString: PG_URL,
+      connectionString: isLocal ? PG_URL : sanitizeRemotePgUrl(PG_URL),
       max: 10,
       connectionTimeoutMillis: 15000,
       ssl: isLocal ? false : { rejectUnauthorized: false },
@@ -97,6 +125,11 @@ type SqliteDbLike = {
 };
 
 async function getSqliteDb(): Promise<SqliteDbLike> {
+  if (process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV)) {
+    throw new Error(
+      'Base de données PostgreSQL non détectée sur Vercel : ajoutez DATABASE_URL ou POSTGRES_URL (Supabase) dans Vercel → Settings → Environment Variables (cochez Production & Preview), puis redéployez.'
+    );
+  }
   if (!globalThis._frigogestSqliteDb) {
     const { DatabaseSync } = await import('node:sqlite');
     const DATA_DIR = path.resolve(process.cwd(), 'data');
