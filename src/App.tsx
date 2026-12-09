@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ROLE_LABELS, apiFetch, setActiveStoreId, setAuthToken } from './api/client.ts';
+import { ROLE_LABELS, apiFetch, getAuthToken, setActiveStoreId, setAuthToken, setUnauthorizedHandler } from './api/client.ts';
 import { AdminModule } from './components/AdminModule.tsx';
 import { FrigoGestLogo } from './components/AquaGestLogo.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
@@ -112,6 +112,43 @@ export default function App() {
 
   useEffect(() => {
     checkStatus();
+
+    setUnauthorizedHandler(() => {
+      setUser(null);
+      setStores([]);
+      setShowOnboarding(false);
+      setAuthMode('login');
+      setView('auth');
+      toast.error('Session expirée ou invalide. Veuillez vous reconnecter.');
+    });
+
+    const savedToken = getAuthToken();
+    if (savedToken) {
+      apiFetch<{ user: User }>('/auth/me')
+        .then(async (res) => {
+          setUser(res.user);
+          setActiveStoreId(res.user.activeStoreId);
+          await loadStores();
+          const params = new URLSearchParams(window.location.search);
+          if (params.has('stripe_session_id') || params.has('stripe_cancelled')) {
+            setActiveTab('admin');
+            setView('app');
+          } else {
+            const firstAllowed = NAV_ITEMS.find(
+              (n) => res.user.role === 'admin' || res.user.permissions.includes(n.perm)
+            );
+            setActiveTab(firstAllowed?.id ?? 'dashboard');
+            setView('app');
+          }
+        })
+        .catch(() => {
+          setAuthToken(null);
+        });
+    }
+
+    return () => {
+      setUnauthorizedHandler(null);
+    };
   }, []);
 
   function hasPerm(perm: string): boolean {

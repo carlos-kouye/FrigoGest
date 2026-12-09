@@ -534,7 +534,8 @@ financeAdminRouter.post(
             );
 
             if (!prod) {
-              const sku = prodName.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() + '-' + Math.floor(10 + Math.random() * 89);
+              const skuPrefix = prodName.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() || 'ART';
+              const sku = `${skuPrefix}-${Math.floor(10 + Math.random() * 89)}`;
               const pRes = await tx.run(
                 `
                 INSERT INTO products (store_id, name, sku, default_packaging, kg_per_carton, purchase_price_kg, sale_price_kg, sale_price_carton, stock_kg, alert_threshold_kg, status, is_demo)
@@ -547,10 +548,30 @@ financeAdminRouter.post(
                 unitPrice,
                 unitPrice * 20
               );
-              prod = { id: pRes.lastInsertRowid, stock_kg: 0, purchase_price_kg: unitCost, sale_price_kg: unitPrice };
+              const newProdId = pRes.lastInsertRowid;
+              await tx.run(
+                'INSERT INTO product_packagings (product_id, label, unit_type, weight_kg, sale_price, purchase_price) VALUES (?, ?, ?, ?, ?, ?)',
+                newProdId,
+                'Kilogramme',
+                'kg',
+                1,
+                unitPrice,
+                unitCost
+              );
+              await tx.run(
+                'INSERT INTO product_packagings (product_id, label, unit_type, weight_kg, sale_price, purchase_price) VALUES (?, ?, ?, ?, ?, ?)',
+                newProdId,
+                'Carton 20 kg',
+                'Carton',
+                20,
+                unitPrice * 20,
+                unitCost * 20
+              );
+              prod = { id: newProdId, stock_kg: 0, purchase_price_kg: unitCost, sale_price_kg: unitPrice };
             }
 
             if (qtyIn > 0) {
+              let skipEntry = false;
               if (skipDuplicates) {
                 const dup = await tx.get(
                   "SELECT id FROM stock_movements WHERE store_id = ? AND product_id = ? AND movement_date = ? AND movement_type = 'entry' AND quantity_kg = ?",
@@ -561,46 +582,50 @@ financeAdminRouter.post(
                 );
                 if (dup) {
                   skipped++;
-                  continue;
+                  skipEntry = true;
                 }
               }
-              const before = Number(prod.stock_kg);
-              const after = before + qtyIn;
-              await tx.run(
-                'UPDATE products SET stock_kg = ?, purchase_price_kg = CASE WHEN ? > 0 THEN ? ELSE purchase_price_kg END WHERE id = ?',
-                after,
-                unitCost,
-                unitCost,
-                prod.id
-              );
-              await tx.run(
-                `
-                INSERT INTO stock_movements (
-                  store_id, movement_date, product_id, movement_type, quantity_input, unit_label,
-                  quantity_kg, signed_kg, unit_cost_kg, unit_price_kg, total_cost, total_revenue,
-                  stock_before_kg, stock_after_kg, motif, reference_id, user_id, user_name, is_demo
-                ) VALUES (?, ?, ?, 'entry', ?, 'kg', ?, ?, ?, ?, ?, 0, ?, ?, ?, 'EXCEL-IMPORT', ?, ?, 0)
-                `,
-                storeId,
-                moveDate,
-                prod.id,
-                qtyIn,
-                qtyIn,
-                qtyIn,
-                unitCost || prod.purchase_price_kg,
-                unitPrice || prod.sale_price_kg,
-                qtyIn * (unitCost || Number(prod.purchase_price_kg)),
-                before,
-                after,
-                `Import Excel (${sheetName})`,
-                req.user!.id,
-                req.user!.full_name
-              );
-              prod.stock_kg = after;
-              imported++;
+              if (!skipEntry) {
+                const before = Number(prod.stock_kg);
+                const after = before + qtyIn;
+                const nextPurchasePrice = unitCost > 0 ? unitCost : Number(prod.purchase_price_kg);
+                await tx.run(
+                  'UPDATE products SET stock_kg = ?, purchase_price_kg = ? WHERE id = ?',
+                  after,
+                  nextPurchasePrice,
+                  prod.id
+                );
+                await tx.run(
+                  `
+                  INSERT INTO stock_movements (
+                    store_id, movement_date, product_id, movement_type, quantity_input, unit_label,
+                    quantity_kg, signed_kg, unit_cost_kg, unit_price_kg, total_cost, total_revenue,
+                    stock_before_kg, stock_after_kg, motif, reference_id, user_id, user_name, is_demo
+                  ) VALUES (?, ?, ?, 'entry', ?, 'kg', ?, ?, ?, ?, ?, 0, ?, ?, ?, 'EXCEL-IMPORT', ?, ?, 0)
+                  `,
+                  storeId,
+                  moveDate,
+                  prod.id,
+                  qtyIn,
+                  qtyIn,
+                  qtyIn,
+                  unitCost || prod.purchase_price_kg,
+                  unitPrice || prod.sale_price_kg,
+                  qtyIn * (unitCost || Number(prod.purchase_price_kg)),
+                  before,
+                  after,
+                  `Import Excel (${sheetName})`,
+                  req.user!.id,
+                  req.user!.full_name
+                );
+                prod.stock_kg = after;
+                prod.purchase_price_kg = nextPurchasePrice;
+                imported++;
+              }
             }
 
             if (qtyOut > 0) {
+              let skipExit = false;
               if (skipDuplicates) {
                 const dup = await tx.get(
                   "SELECT id FROM stock_movements WHERE store_id = ? AND product_id = ? AND movement_date = ? AND movement_type = 'exit' AND quantity_kg = ?",
@@ -611,41 +636,43 @@ financeAdminRouter.post(
                 );
                 if (dup) {
                   skipped++;
-                  continue;
+                  skipExit = true;
                 }
               }
-              const before = Number(prod.stock_kg);
-              const after = Math.max(0, before - qtyOut);
-              if (before < qtyOut) {
-                warnings.push(`Ligne ${row._rowNumber ?? '?'} (${prodName}): sortie ${qtyOut} kg supérieure au stock (${before} kg).`);
+              if (!skipExit) {
+                const before = Number(prod.stock_kg);
+                const after = Math.max(0, before - qtyOut);
+                if (before < qtyOut) {
+                  warnings.push(`Ligne ${row._rowNumber ?? '?'} (${prodName}): sortie ${qtyOut} kg supérieure au stock (${before} kg).`);
+                }
+                await tx.run('UPDATE products SET stock_kg = ? WHERE id = ?', after, prod.id);
+                await tx.run(
+                  `
+                  INSERT INTO stock_movements (
+                    store_id, movement_date, product_id, movement_type, quantity_input, unit_label,
+                    quantity_kg, signed_kg, unit_cost_kg, unit_price_kg, total_cost, total_revenue,
+                    stock_before_kg, stock_after_kg, motif, reference_id, user_id, user_name, is_demo
+                  ) VALUES (?, ?, ?, 'exit', ?, 'kg', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXCEL-IMPORT', ?, ?, 0)
+                  `,
+                  storeId,
+                  moveDate,
+                  prod.id,
+                  qtyOut,
+                  qtyOut,
+                  -qtyOut,
+                  unitCost || prod.purchase_price_kg,
+                  unitPrice || prod.sale_price_kg,
+                  qtyOut * (unitCost || Number(prod.purchase_price_kg)),
+                  qtyOut * (unitPrice || Number(prod.sale_price_kg)),
+                  before,
+                  after,
+                  `Sortie importée (${sheetName})`,
+                  req.user!.id,
+                  req.user!.full_name
+                );
+                prod.stock_kg = after;
+                imported++;
               }
-              await tx.run('UPDATE products SET stock_kg = ? WHERE id = ?', after, prod.id);
-              await tx.run(
-                `
-                INSERT INTO stock_movements (
-                  store_id, movement_date, product_id, movement_type, quantity_input, unit_label,
-                  quantity_kg, signed_kg, unit_cost_kg, unit_price_kg, total_cost, total_revenue,
-                  stock_before_kg, stock_after_kg, motif, reference_id, user_id, user_name, is_demo
-                ) VALUES (?, ?, ?, 'exit', ?, 'kg', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EXCEL-IMPORT', ?, ?, 0)
-                `,
-                storeId,
-                moveDate,
-                prod.id,
-                qtyOut,
-                qtyOut,
-                -qtyOut,
-                unitCost || prod.purchase_price_kg,
-                unitPrice || prod.sale_price_kg,
-                qtyOut * (unitCost || Number(prod.purchase_price_kg)),
-                qtyOut * (unitPrice || Number(prod.sale_price_kg)),
-                before,
-                after,
-                `Sortie importée (${sheetName})`,
-                req.user!.id,
-                req.user!.full_name
-              );
-              prod.stock_kg = after;
-              imported++;
             }
           }
         }

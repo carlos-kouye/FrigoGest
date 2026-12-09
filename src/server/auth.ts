@@ -47,11 +47,38 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   ],
 };
 
-const ENV_SESSION_SECRET = process.env.FRIGOGEST_SESSION_SECRET || process.env.AQUAGEST_SESSION_SECRET;
-const SESSION_SECRET =
-  ENV_SESSION_SECRET && ENV_SESSION_SECRET.length >= 16
-    ? ENV_SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  const configured = (process.env.FRIGOGEST_SESSION_SECRET || process.env.AQUAGEST_SESSION_SECRET || '').trim();
+  if (configured.length >= 16) {
+    return configured;
+  }
+  if (configured.length > 0) {
+    // Stretch shorter user-supplied secrets deterministically so every Serverless instance produces the same key
+    return crypto.createHmac('sha256', 'frigogest-session-stretch-v1').update(configured).digest('hex');
+  }
+
+  // Deterministic fallback derived from shared deployment env vars so Vercel Serverless Lambdas stay in sync
+  const seedParts = [
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.SUPABASE_DB_URL,
+    process.env.SUPABASE_POSTGRES_URL,
+    process.env.POSTGRES_URL_NON_POOLING,
+    process.env.FRIGOGEST_SUPER_ADMIN_KEY,
+    process.env.AQUAGEST_SUPER_ADMIN_KEY,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_URL,
+    process.cwd(),
+  ]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+
+  const seedMaterial = seedParts.join('|') || 'frigogest-local-session-seed';
+  return crypto.createHmac('sha256', 'frigogest-serverless-session-v1').update(seedMaterial).digest('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 const revokedTokens = new Set<string>();
 

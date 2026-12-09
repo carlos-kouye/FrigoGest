@@ -1,8 +1,34 @@
-let authToken: string | null = null;
-let activeStoreId: number = 1;
+const STORAGE_TOKEN_KEY = 'frigogest_auth_token';
+const STORAGE_STORE_KEY = 'frigogest_active_store_id';
+
+function readSessionStorage(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionStorage(key: string, value: string | null): void {
+  try {
+    if (typeof window === 'undefined') return;
+    if (value === null) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+let authToken: string | null = readSessionStorage(STORAGE_TOKEN_KEY);
+let activeStoreId: number = Number(readSessionStorage(STORAGE_STORE_KEY)) || 1;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
+  writeSessionStorage(STORAGE_TOKEN_KEY, token);
 }
 
 export function getAuthToken(): string | null {
@@ -11,14 +37,34 @@ export function getAuthToken(): string | null {
 
 export function setActiveStoreId(storeId: number): void {
   activeStoreId = storeId;
+  writeSessionStorage(STORAGE_STORE_KEY, String(storeId));
 }
 
 export function getActiveStoreId(): number {
   return activeStoreId;
 }
 
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function shouldTriggerUnauthorized(path: string, hadToken: boolean, status: number): boolean {
+  if (status !== 401 || !hadToken) return false;
+  if (
+    path === '/auth/me' ||
+    path.startsWith('/auth/login') ||
+    path.startsWith('/auth/register') ||
+    path.startsWith('/auth/bootstrap') ||
+    path.startsWith('/super-admin/')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
+  const hadToken = Boolean(authToken);
   if (authToken) {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
@@ -33,12 +79,19 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
   });
 
   if (!res.ok) {
-    let errMsg = `Erreur serveur (${res.status})`;
+    let errMsg =
+      res.status === 413
+        ? 'Fichier ou requête trop volumineuse pour le serveur (max 3 Mo).'
+        : `Erreur serveur (${res.status})`;
     try {
       const payload = await res.json();
       if (payload?.error) errMsg = payload.error;
     } catch {
-      // ignore
+      // ignore non-JSON body
+    }
+    if (shouldTriggerUnauthorized(path, hadToken, res.status)) {
+      setAuthToken(null);
+      unauthorizedHandler?.();
     }
     throw new Error(errMsg);
   }
@@ -48,12 +101,24 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
 
 export async function downloadAuthorizedFile(path: string, filename: string): Promise<void> {
   const headers = new Headers();
+  const hadToken = Boolean(authToken);
   if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
   headers.set('x-store-id', String(activeStoreId));
 
   const res = await fetch(`/api${path}`, { headers });
   if (!res.ok) {
-    throw new Error('Échec du téléchargement.');
+    let errMsg = 'Échec du téléchargement.';
+    try {
+      const payload = await res.json();
+      if (payload?.error) errMsg = payload.error;
+    } catch {
+      // ignore
+    }
+    if (shouldTriggerUnauthorized(path, hadToken, res.status)) {
+      setAuthToken(null);
+      unauthorizedHandler?.();
+    }
+    throw new Error(errMsg);
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

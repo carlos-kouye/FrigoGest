@@ -32,11 +32,11 @@ Supabase remplace **MySQL + phpMyAdmin** par une base **PostgreSQL** gratuite da
 ### B. Créer les 21 tables en 1 clic (SQL Editor)
 1. Dans le menu gauche de Supabase, ouvrez **SQL Editor** → **+ New query**.
 2. Ouvrez le fichier `supabase/schema.sql` de ce projet, sélectionnez **tout** le texte, copiez et collez dans Supabase.
-3. Cliquez sur **Run**. Vous devez obtenir `Success. No rows returned`.
+3. Cliquez sur **Run** (si Supabase vous propose un choix, cliquez sur **« Run and enable RLS »** : votre backend `postgres` contourne le RLS normalement, tandis que l’accès public extérieur reste bloqué). Vous devez obtenir `Success. No rows returned`.
 4. Vérifiez dans **Table Editor** : vos tables (`organizations`, `stores`, `users`, `products`, `sales`, `subscription_payments`, `login_attempts`, `platform_owner`, etc.) sont prêtes.
 
-### C. Récupérer le lien `DATABASE_URL` pour Vercel
-> **Important pour Vercel :** utilisez le **Transaction pooler (port `6543`)** et non la connexion directe IPv6.
+### C. Récupérer le lien `DATABASE_URL` (ou `POSTGRES_URL`) pour Vercel
+> **Important pour Vercel :** utilisez le **Transaction pooler (port `6543`)** et non la connexion directe IPv6. Si vous utilisez l’intégration automatique Vercel ↔ Supabase, Vercel crée `POSTGRES_URL` / `POSTGRES_PRISMA_URL`, que FrigoGest reconnaît aussi automatiquement.
 1. Dans Supabase, cliquez sur **Connect** (en haut) → **Connection String → URI → Transaction pooler**.
 2. Remplacez `[YOUR-PASSWORD]` par votre mot de passe Supabase :
    ```text
@@ -158,16 +158,24 @@ Si vous ne savez pas comment retrouver tous vos fichiers dans **VS Code** sur vo
 
 | Variable | Rôle | Exemple |
 |---|---|---|
-| `DATABASE_URL` | URI PostgreSQL Supabase (Transaction Pooler port `6543`) | `postgresql://postgres.xxx:MDP@aws-0-eu-central-1.pooler.supabase.com:6543/postgres` |
+| `DATABASE_URL` (ou `POSTGRES_URL`) | URI PostgreSQL Supabase (Transaction Pooler port `6543`) | `postgresql://postgres.xxx:MDP@aws-0-eu-central-1.pooler.supabase.com:6543/postgres` |
 | `FRIGOGEST_SESSION_SECRET` | Secret HMAC pour signer les sessions (32+ caractères) | `MonSecretFrigoGest2026SuperSolide99!` |
-| `FRIGOGEST_SUPER_ADMIN_KEY` | Clé maîtresse Console Propriétaire (optionnel si compte SQL créé) | `AdminMasterFrigo2026#` |
+| `FRIGOGEST_SUPER_ADMIN_KEY` | Clé maîtresse Console Propriétaire (verrouille la création de compte `/super-admin`) | `AdminMasterFrigo2026#` |
 | `FEEXPAY_MODE` | `sandbox` (test) ou `live` (production) | `sandbox` |
 | `FEEXPAY_SHOP_ID` | ID boutique marchand FeexPay | `65f1a...` |
 | `FEEXPAY_API_KEY` | Clé secrète API FeexPay | `fp_...` |
 | `FEEXPAY_WEBHOOK_SECRET` | Secret pour sécuriser `/api/webhooks/feexpay` | `webhook_feex_secret_123` |
-| `STRIPE_SECRET_KEY` | Clé secrète Stripe (`sk_test_...` ou `sk_live_...`) | `sk_test_51...` |
-| `STRIPE_WEBHOOK_SECRET` | Secret signature Webhook Stripe (`whsec_...`) | `whsec_...` |
-| `STRIPE_CURRENCY` | Devise envoyée à Stripe (`xof`, `eur` ou `usd`) | `xof` |
+| `STRIPE_SECRET_KEY` | Optionnel — Clé secrète Stripe (`sk_test_...` ou `sk_live_...`) | `sk_test_51...` |
+| `STRIPE_WEBHOOK_SECRET` | Optionnel — Secret signature Webhook Stripe (`whsec_...`) | `whsec_...` |
+| `STRIPE_CURRENCY` | Optionnel — Devise envoyée à Stripe (`xof`, `eur` ou `usd`) | `xof` |
+
+### Brancher votre nom de domaine (Namecheap ou Hostinger) sur Vercel
+Quand vous achèterez votre domaine (`monfrigogest.com`) sur **Namecheap** ou **Hostinger** :
+1. Dans **Vercel → votre projet → Settings → Domains**, ajoutez `monfrigogest.com`.
+2. Vercel vous donne 2 réglages DNS gratuits (SSL HTTPS inclus automatiquement) :
+   - Un enregistrement **`A`** pour `@` pointant vers `76.76.21.21` (ou l’IP affichée par Vercel).
+   - Un enregistrement **`CNAME`** pour `www` pointant vers `cname.vercel-dns.com`.
+3. Collez ces 2 lignes dans **Namecheap (Advanced DNS)** ou **Hostinger (Zone DNS)** : en quelques minutes, votre site Vercel répond sur votre propre nom de domaine professionnel !
 
 ---
 

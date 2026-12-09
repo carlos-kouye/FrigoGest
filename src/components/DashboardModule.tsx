@@ -64,8 +64,16 @@ export function DashboardModule({ currency, onNavigate }: DashboardModuleProps) 
 
   if (error || !data) {
     return (
-      <div className="bg-white dark:bg-[#0D1A2D] border border-red-200 dark:border-red-900 rounded-xl p-6 text-sm text-red-700 dark:text-red-300">
-        {error || 'Données indisponibles.'}
+      <div className="bg-white dark:bg-[#0D1A2D] border border-red-200 dark:border-red-900 rounded-xl p-6 text-sm text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-4">
+        <span>{error || 'Données indisponibles.'}</span>
+        <button
+          type="button"
+          onClick={load}
+          className="px-3.5 py-2 text-xs font-semibold text-white bg-[#0B1F3A] dark:bg-sky-600 rounded-lg hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Réessayer</span>
+        </button>
       </div>
     );
   }

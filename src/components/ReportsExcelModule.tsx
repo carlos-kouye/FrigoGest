@@ -78,12 +78,16 @@ export function ReportsExcelModule({ currency, canManageExcel }: ReportsExcelMod
   const [busy, setBusy] = useState(false);
 
   async function loadMetaAndReport() {
-    const [pRes, cRes] = await Promise.all([
-      apiFetch<{ products: Product[] }>('/products'),
-      apiFetch<{ categories: Category[] }>('/categories'),
-    ]);
-    setProducts(pRes.products);
-    setCategories(cRes.categories);
+    try {
+      const [pRes, cRes] = await Promise.all([
+        apiFetch<{ products: Product[] }>('/products'),
+        apiFetch<{ categories: Category[] }>('/categories'),
+      ]);
+      setProducts(pRes.products);
+      setCategories(cRes.categories);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erreur chargement catalogue.');
+    }
     await runReport();
   }
 
@@ -127,12 +131,34 @@ export function ReportsExcelModule({ currency, canManageExcel }: ReportsExcelMod
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx')) {
+      const msg = 'Format .xls (Excel 97-2003) non pris en charge : ouvrez votre fichier dans Excel puis faites « Enregistrer sous → Classeur Excel (.xlsx) ».';
+      setExcelError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    if (file.size > 3.2 * 1024 * 1024) {
+      const msg = 'Fichier trop volumineux (max 3,2 Mo). Divisez votre classeur ou supprimez les feuilles/images inutiles.';
+      setExcelError(msg);
+      toast.error(msg);
+      return;
+    }
+
     setExcelError('');
     setImportResult(null);
     setBusy(true);
     try {
       const reader = new FileReader();
+      reader.onerror = () => {
+        setBusy(false);
+        setExcelError('Impossible de lire ce fichier local.');
+        toast.error('Impossible de lire ce fichier local.');
+      };
       reader.onload = async () => {
         try {
           const base64 = String(reader.result || '');
@@ -390,12 +416,16 @@ export function ReportsExcelModule({ currency, canManageExcel }: ReportsExcelMod
                   Importez librement vos classeurs mensuels de stocks, commandes ou dépenses (.xlsx). FrigoGest vérifie la continuité des dates, repère les doublons et vous laisse mapper chaque colonne avant validation.
                 </p>
               </div>
-              {canManageExcel && (
+              {canManageExcel ? (
                 <label className="px-4 py-2.5 text-xs font-semibold text-white bg-[#0B1F3A] dark:bg-sky-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-sky-500 inline-flex items-center gap-2 cursor-pointer">
                   <Upload className="w-4 h-4" />
                   <span>{busy ? 'Analyse en cours...' : 'Choisir un fichier .xlsx'}</span>
-                  <input type="file" accept=".xlsx,.xls" onChange={handleFileUpload} className="hidden" />
+                  <input type="file" accept=".xlsx" onChange={handleFileUpload} className="hidden" />
                 </label>
+              ) : (
+                <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+                  Permission « Import / Export Excel » requise (rôle Administrateur ou Gestionnaire).
+                </div>
               )}
             </div>
 
