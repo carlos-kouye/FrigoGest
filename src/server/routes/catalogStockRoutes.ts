@@ -139,18 +139,27 @@ catalogStockRouter.get(
       storeId
     );
 
-    const dailySales = await db.all<{ day: string; revenue: number; profit: number }>(
+    const dailySales = await db.all<{ day: string; revenue: number }>(
+      `
+      SELECT
+        sale_date as day,
+        COALESCE(SUM(total_amount), 0) as revenue
+      FROM sales WHERE store_id = ?
+      GROUP BY sale_date
+      ORDER BY sale_date DESC
+      LIMIT 14
+      `,
+      storeId
+    );
+
+    const dailyProfits = await db.all<{ day: string; profit: number }>(
       `
       SELECT
         s.sale_date as day,
-        COALESCE(SUM(s.total_amount), 0) as revenue,
-        COALESCE((
-          SELECT SUM(si.line_profit)
-          FROM sale_items si
-          JOIN sales s2 ON s2.id = si.sale_id
-          WHERE s2.store_id = s.store_id AND s2.sale_date = s.sale_date
-        ), 0) as profit
-      FROM sales s WHERE s.store_id = ?
+        COALESCE(SUM(si.line_profit), 0) as profit
+      FROM sale_items si
+      JOIN sales s ON s.id = si.sale_id
+      WHERE s.store_id = ?
       GROUP BY s.sale_date
       ORDER BY s.sale_date DESC
       LIMIT 14
@@ -171,7 +180,12 @@ catalogStockRouter.get(
 
     const dayMap = new Map<string, { day: string; revenue: number; profit: number; expenses: number }>();
     for (const r of dailySales) {
-      dayMap.set(r.day, { day: r.day, revenue: Number(r.revenue), profit: Number(r.profit), expenses: 0 });
+      dayMap.set(r.day, { day: r.day, revenue: Number(r.revenue), profit: 0, expenses: 0 });
+    }
+    for (const p of dailyProfits) {
+      const entry = dayMap.get(p.day) ?? { day: p.day, revenue: 0, profit: 0, expenses: 0 };
+      entry.profit = Number(p.profit);
+      dayMap.set(p.day, entry);
     }
     for (const e of dailyExpenses) {
       const entry = dayMap.get(e.day) ?? { day: e.day, revenue: 0, profit: 0, expenses: 0 };
