@@ -1,3 +1,12 @@
+import {
+  executeOfflineMutation,
+  getCachedData,
+  isCacheableGetPath,
+  isOfflineOrNetworkError,
+  isQueueableMutation,
+  setCachedData,
+} from '../lib/offlineSync.ts';
+
 const STORAGE_TOKEN_KEY = 'frigogest_auth_token';
 const STORAGE_STORE_KEY = 'frigogest_active_store_id';
 
@@ -62,7 +71,18 @@ function shouldTriggerUnauthorized(path: string, hadToken: boolean, status: numb
   return true;
 }
 
+function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
+  if (typeof body !== 'string') return {};
+  try {
+    const parsed = JSON.parse(body);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
   const headers = new Headers(options.headers || {});
   const hadToken = Boolean(authToken);
   if (authToken) {
@@ -73,10 +93,39 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     headers.set('Content-Type', 'application/json');
   }
 
-  const res = await fetch(`/api${path}`, {
-    ...options,
-    headers,
-  });
+  // Fast offline short-circuit when browser explicitly reports offline
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (method === 'GET' && isCacheableGetPath(path)) {
+      const cached = getCachedData<T>(activeStoreId, path);
+      if (cached !== null) return cached;
+      throw new Error('Connexion coupée et aucune donnée locale en cache pour cet écran.');
+    }
+    if (hadToken && isQueueableMutation(path, method)) {
+      return executeOfflineMutation<T>(activeStoreId, path, parseJsonBody(options.body));
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    if (isOfflineOrNetworkError(err)) {
+      if (method === 'GET' && isCacheableGetPath(path)) {
+        const cached = getCachedData<T>(activeStoreId, path);
+        if (cached !== null) return cached;
+        throw new Error('Connexion Internet coupée. Aucune copie locale disponible pour cet écran.');
+      }
+      if (hadToken && isQueueableMutation(path, method)) {
+        return executeOfflineMutation<T>(activeStoreId, path, parseJsonBody(options.body));
+      }
+    }
+    throw err instanceof Error
+      ? err
+      : new Error('Connexion impossible au serveur. Vérifiez votre réseau.');
+  }
 
   if (!res.ok) {
     let errMsg =
@@ -96,7 +145,11 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     throw new Error(errMsg);
   }
 
-  return (await res.json()) as T;
+  const data = (await res.json()) as T;
+  if (method === 'GET' && isCacheableGetPath(path)) {
+    setCachedData(activeStoreId, path, data);
+  }
+  return data;
 }
 
 export async function downloadAuthorizedFile(path: string, filename: string): Promise<void> {

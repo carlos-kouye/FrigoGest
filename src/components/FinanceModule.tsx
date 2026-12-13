@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { apiFetch, formatDateFr, formatMoney } from '../api/client.ts';
+import { SYNC_COMPLETED_EVENT } from '../lib/offlineSync.ts';
 import type { CashVariance, Expense, ExpenseCategory } from '../types.ts';
 import { useToast } from './Toast.tsx';
 
@@ -39,22 +40,33 @@ export function FinanceModule({ currency, canManageVariances, canManageExpenses 
   const [expError, setExpError] = useState('');
 
   async function loadAll() {
-    const [vRes, eRes, ecRes] = await Promise.all([
+    const [vRes, eRes, ecRes] = await Promise.allSettled([
       apiFetch<{ variances: CashVariance[]; dailyExpected: { date: string; collected_sales: number; total_sales: number }[] }>('/variances'),
       apiFetch<{ expenses: Expense[] }>('/expenses'),
       apiFetch<{ categories: ExpenseCategory[] }>('/expense-categories'),
     ]);
-    setVariances(vRes.variances);
-    setDailyExpected(vRes.dailyExpected);
-    setExpenses(eRes.expenses);
-    setExpCategories(ecRes.categories);
-    if (ecRes.categories.length > 0 && !expForm.categoryId) {
-      setExpForm((f) => ({ ...f, categoryId: String(ecRes.categories[0].id) }));
+    if (vRes.status === 'fulfilled') {
+      setVariances(vRes.value.variances);
+      setDailyExpected(vRes.value.dailyExpected);
+    }
+    if (eRes.status === 'fulfilled') {
+      setExpenses(eRes.value.expenses);
+    }
+    if (ecRes.status === 'fulfilled') {
+      setExpCategories(ecRes.value.categories);
+      if (ecRes.value.categories.length > 0 && !expForm.categoryId) {
+        setExpForm((f) => ({ ...f, categoryId: String(ecRes.value.categories[0].id) }));
+      }
     }
   }
 
   useEffect(() => {
     loadAll();
+    const onSynced = () => {
+      loadAll();
+    };
+    window.addEventListener(SYNC_COMPLETED_EVENT, onSynced);
+    return () => window.removeEventListener(SYNC_COMPLETED_EVENT, onSynced);
   }, []);
 
   const matchedExpectedDay = dailyExpected.find((d) => d.date === varForm.varianceDate);
@@ -63,7 +75,7 @@ export function FinanceModule({ currency, canManageVariances, canManageExpenses 
     e.preventDefault();
     setVarError('');
     try {
-      await apiFetch('/variances', {
+      const res = await apiFetch<{ queuedOffline?: boolean }>('/variances', {
         method: 'POST',
         body: JSON.stringify({
           varianceDate: varForm.varianceDate,
@@ -73,7 +85,11 @@ export function FinanceModule({ currency, canManageVariances, canManageExpenses 
         }),
       });
       setVarForm((f) => ({ ...f, expectedRevenue: '', collectedAmount: '', motif: '' }));
-      toast.success('Contrôle de caisse enregistré.');
+      toast.success(
+        res.queuedOffline
+          ? 'Contrôle de caisse sauvegardé hors ligne.'
+          : 'Contrôle de caisse enregistré.'
+      );
       await loadAll();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur enregistrement écart.';
@@ -102,7 +118,7 @@ export function FinanceModule({ currency, canManageVariances, canManageExpenses 
     e.preventDefault();
     setExpError('');
     try {
-      await apiFetch('/expenses', {
+      const res = await apiFetch<{ queuedOffline?: boolean }>('/expenses', {
         method: 'POST',
         body: JSON.stringify({
           expenseDate: expForm.expenseDate,
@@ -113,7 +129,11 @@ export function FinanceModule({ currency, canManageVariances, canManageExpenses 
         }),
       });
       setExpForm((f) => ({ ...f, label: '', amount: '', comment: '' }));
-      toast.success('Dépense enregistrée.');
+      toast.success(
+        res.queuedOffline
+          ? 'Dépense sauvegardée hors ligne (envoi dès le retour du réseau).'
+          : 'Dépense enregistrée.'
+      );
       await loadAll();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur enregistrement dépense.';

@@ -1,6 +1,13 @@
 import express, { type Response } from 'express';
 import { db } from '../db.ts';
-import { type AuthedRequest, requireAuth, requirePermission } from '../auth.ts';
+import {
+  type AuthedRequest,
+  parsePublicInvoiceToken,
+  requireAuth,
+  requirePermission,
+  signPublicInvoiceToken,
+  verifyPublicInvoiceToken,
+} from '../auth.ts';
 import { asPositiveNum, asyncHandler, cleanStr, todayISO } from '../lib/helpers.ts';
 
 export const ordersSalesRouter = express.Router();
@@ -573,6 +580,7 @@ ordersSalesRouter.get(
     res.json({
       sales: sales.map((s) => ({
         ...s,
+        invoice_token: signPublicInvoiceToken(Number(s.id), storeId, String(s.receipt_number || '')),
         items: itemsBySale.get(Number(s.id)) ?? [],
       })),
     });
@@ -766,7 +774,10 @@ ordersSalesRouter.post(
 
       const sale = await db.get<Record<string, unknown>>('SELECT * FROM sales WHERE id = ?', saleId);
       const savedItems = await db.all('SELECT * FROM sale_items WHERE sale_id = ?', saleId);
-      res.status(201).json({ sale: { ...sale, items: savedItems } });
+      const invoiceToken = sale
+        ? signPublicInvoiceToken(Number(sale.id), storeId, String(sale.receipt_number || ''))
+        : undefined;
+      res.status(201).json({ sale: { ...sale, invoice_token: invoiceToken, items: savedItems } });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur lors de la vente.' });
     }
@@ -939,7 +950,11 @@ ordersSalesRouter.get(
 
     res.json({
       customer,
-      sales: sales.map((s) => ({ ...s, items: itemsBySale.get(Number(s.id)) ?? [] })),
+      sales: sales.map((s) => ({
+        ...s,
+        invoice_token: signPublicInvoiceToken(Number(s.id), storeId, String(s.receipt_number || '')),
+        items: itemsBySale.get(Number(s.id)) ?? [],
+      })),
       payments,
     });
   })
@@ -1023,3 +1038,106 @@ ordersSalesRouter.post(
     }
   })
 );
+
+// ============================================================================
+// FACTURE EN LIGNE PUBLIQUE (LIEN PARTAGEABLE CLIENT)
+// ============================================================================
+
+ordersSalesRouter.get(
+  '/public/invoices/:token',
+  asyncHandler(async (req, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = cleanStr(String(req.params.token || ''), 300);
+    const parsed = parsePublicInvoiceToken(token);
+    if (!parsed) {
+      res.status(404).json({ error: 'Facture introuvable ou lien invalide.' });
+      return;
+    }
+
+    const sale = await db.get<{
+      id: number;
+      store_id: number;
+      receipt_number: string;
+      sale_date: string;
+      customer_name: string;
+      payment_method: string;
+      subtotal: number;
+      discount_amount: number;
+      total_amount: number;
+      paid_amount: number;
+      balance_due: number;
+      payment_status: 'paid' | 'partial' | 'credit';
+      notes: string;
+      user_name: string;
+    }>(
+      `SELECT id, store_id, receipt_number, sale_date, customer_name, payment_method,
+              subtotal, discount_amount, total_amount, paid_amount, balance_due,
+              payment_status, notes, user_name
+       FROM sales
+       WHERE id = ? AND store_id = ?`,
+      parsed.saleId,
+      parsed.storeId
+    );
+
+    if (!sale || !verifyPublicInvoiceToken(token, String(sale.receipt_number || ''))) {
+      res.status(404).json({ error: 'Facture introuvable ou lien invalide.' });
+      return;
+    }
+
+    const store = await db.get<{
+      name: string;
+      address: string;
+      phone: string;
+      currency: string;
+    }>('SELECT name, address, phone, currency FROM stores WHERE id = ?', parsed.storeId);
+
+    const items = await db.all<{
+      id: number;
+      product_name: string;
+      quantity_input: number;
+      unit_label: string;
+      quantity_kg: number;
+      unit_price_sold: number;
+      line_total: number;
+    }>(
+      `SELECT id, product_name, quantity_input, unit_label, quantity_kg, unit_price_sold, line_total
+       FROM sale_items
+       WHERE sale_id = ?
+       ORDER BY id ASC`,
+      sale.id
+    );
+
+    res.json({
+      store: {
+        name: store?.name || 'FrigoGest',
+        address: store?.address || '',
+        phone: store?.phone || '',
+        currency: store?.currency || 'FCFA',
+      },
+      invoice: {
+        receipt_number: String(sale.receipt_number),
+        sale_date: String(sale.sale_date),
+        customer_name: String(sale.customer_name || 'Client comptoir'),
+        payment_method: String(sale.payment_method || 'Espèces'),
+        subtotal: Number(sale.subtotal) || 0,
+        discount_amount: Number(sale.discount_amount) || 0,
+        total_amount: Number(sale.total_amount) || 0,
+        paid_amount: Number(sale.paid_amount) || 0,
+        balance_due: Number(sale.balance_due) || 0,
+        payment_status: sale.payment_status,
+        notes: String(sale.notes || ''),
+        cashier_name: String(sale.user_name || ''),
+      },
+      items: items.map((it) => ({
+        id: Number(it.id),
+        product_name: String(it.product_name),
+        quantity_input: Number(it.quantity_input),
+        unit_label: String(it.unit_label),
+        quantity_kg: Number(it.quantity_kg),
+        unit_price_sold: Number(it.unit_price_sold),
+        line_total: Number(it.line_total),
+      })),
+    });
+  })
+);
+

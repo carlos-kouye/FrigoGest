@@ -199,7 +199,41 @@ export interface Sale {
   notes: string;
   user_name: string;
   is_demo: number;
+  invoice_token?: string;
+  queuedOffline?: boolean;
   items: SaleItem[];
+}
+
+export interface PublicInvoiceData {
+  store: {
+    name: string;
+    address: string;
+    phone: string;
+    currency: string;
+  };
+  invoice: {
+    receipt_number: string;
+    sale_date: string;
+    customer_name: string;
+    payment_method: string;
+    subtotal: number;
+    discount_amount: number;
+    total_amount: number;
+    paid_amount: number;
+    balance_due: number;
+    payment_status: 'paid' | 'partial' | 'credit';
+    notes: string;
+    cashier_name: string;
+  };
+  items: {
+    id: number;
+    product_name: string;
+    quantity_input: number;
+    unit_label: string;
+    quantity_kg: number;
+    unit_price_sold: number;
+    line_total: number;
+  }[];
 }
 
 export interface Customer {

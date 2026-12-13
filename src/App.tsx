@@ -1,24 +1,28 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Boxes,
   CheckCircle2,
+  CloudOff,
   Fish,
   Globe,
   LayoutDashboard,
   LogOut,
   Menu,
   MoreHorizontal,
+  RefreshCw,
   ShieldCheck,
   ShoppingCart,
   Store as StoreIcon,
+  Trash2,
   Truck,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ROLE_LABELS, apiFetch, getAuthToken, setActiveStoreId, setAuthToken, setUnauthorizedHandler } from './api/client.ts';
+import { ROLE_LABELS, apiFetch, formatDateFr, getAuthToken, setActiveStoreId, setAuthToken, setUnauthorizedHandler } from './api/client.ts';
 import { AdminModule } from './components/AdminModule.tsx';
 import { FrigoGestLogo } from './components/AquaGestLogo.tsx';
 import { AuthScreen } from './components/AuthScreen.tsx';
@@ -26,14 +30,28 @@ import { CatalogModule } from './components/CatalogModule.tsx';
 import { CustomersModule } from './components/CustomersModule.tsx';
 import { DashboardModule } from './components/DashboardModule.tsx';
 import { FinanceModule } from './components/FinanceModule.tsx';
+import { useOnlineStatus } from './components/OfflineIndicator.tsx';
 import { OrdersModule } from './components/OrdersModule.tsx';
 import { PosModule } from './components/PosModule.tsx';
+import { PublicInvoicePage } from './components/PublicInvoicePage.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsExcelModule } from './components/ReportsExcelModule.tsx';
 import { StocksModule } from './components/StocksModule.tsx';
 import { SuperAdminModule } from './components/SuperAdminModule.tsx';
 import { useToast } from './components/Toast.tsx';
 import { VitrinePage } from './components/VitrinePage.tsx';
+import {
+  OFFLINE_QUEUE_EVENT,
+  type OfflineQueueItem,
+  cacheAuthProfile,
+  clearCachedAuthProfile,
+  getCachedAuthProfile,
+  getOfflineQueue,
+  isOfflineOrNetworkError,
+  removeOfflineQueueItem,
+  retryFailedOfflineItems,
+  syncOfflineQueue,
+} from './lib/offlineSync.ts';
 import { ThemeToggle } from './theme.tsx';
 import type { Store, SubscriptionPlan, User } from './types.ts';
 
@@ -68,6 +86,12 @@ const BUSINESS_TYPES = [
 
 export default function App() {
   const toast = useToast();
+  const isOnline = useOnlineStatus();
+  const [factureToken, setFactureToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = new URLSearchParams(window.location.search).get('facture');
+    return raw && raw.trim() ? raw.trim() : null;
+  });
   const [view, setView] = useState<AppView>('vitrine');
   const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
   const [authPlan, setAuthPlan] = useState<SubscriptionPlan>('decouverte');
@@ -79,6 +103,11 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>([]);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Offline queue & sync state
+  const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() => getOfflineQueue());
+  const [syncingQueue, setSyncingQueue] = useState(false);
+  const [showQueueModal, setShowQueueModal] = useState(false);
 
   // Onboarding setup state
   const [showOnboarding, setShowOnboarding] = useState(false);
@@ -100,20 +129,60 @@ export default function App() {
     }
   }
 
-  async function loadStores(): Promise<Store[]> {
+  async function loadStores(currentUser?: User | null): Promise<Store[]> {
     try {
       const res = await apiFetch<{ stores: Store[] }>('/stores');
       setStores(res.stores);
+      if (currentUser) {
+        cacheAuthProfile(currentUser, res.stores);
+      }
       return res.stores;
     } catch {
       return [];
     }
   }
 
+  async function runOfflineSync(silentIfEmpty = true) {
+    const token = getAuthToken();
+    const pending = getOfflineQueue().filter((i) => i.status === 'pending');
+    if (!token || !navigator.onLine || pending.length === 0) {
+      if (!silentIfEmpty && pending.length === 0) {
+        toast.info('Aucune opération en attente.');
+      }
+      return;
+    }
+    setSyncingQueue(true);
+    try {
+      const result = await syncOfflineQueue(token);
+      setOfflineQueue(getOfflineQueue());
+      if (result.synced > 0) {
+        toast.success(`${result.synced} opération(s) synchronisée(s) avec le serveur.`);
+      }
+      if (result.failed > 0) {
+        toast.error(`${result.failed} opération(s) nécessitent votre vérification (voir la file).`);
+      }
+    } finally {
+      setSyncingQueue(false);
+    }
+  }
+
+  useEffect(() => {
+    const onQueueChanged = () => setOfflineQueue(getOfflineQueue());
+    window.addEventListener(OFFLINE_QUEUE_EVENT, onQueueChanged);
+    return () => window.removeEventListener(OFFLINE_QUEUE_EVENT, onQueueChanged);
+  }, []);
+
+  useEffect(() => {
+    if (isOnline && user) {
+      runOfflineSync(true);
+    }
+  }, [isOnline, user]);
+
   useEffect(() => {
     checkStatus();
 
     setUnauthorizedHandler(() => {
+      clearCachedAuthProfile();
       setUser(null);
       setStores([]);
       setShowOnboarding(false);
@@ -128,7 +197,7 @@ export default function App() {
         .then(async (res) => {
           setUser(res.user);
           setActiveStoreId(res.user.activeStoreId);
-          await loadStores();
+          await loadStores(res.user);
           const params = new URLSearchParams(window.location.search);
           if (params.has('stripe_session_id') || params.has('stripe_cancelled')) {
             setActiveTab('admin');
@@ -141,7 +210,21 @@ export default function App() {
             setView('app');
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          if (isOfflineOrNetworkError(err)) {
+            const cached = getCachedAuthProfile();
+            if (cached?.user) {
+              setUser(cached.user);
+              setStores(cached.stores || []);
+              setActiveStoreId(cached.user.activeStoreId);
+              const firstAllowed = NAV_ITEMS.find(
+                (n) => cached.user.role === 'admin' || cached.user.permissions.includes(n.perm)
+              );
+              setActiveTab(firstAllowed?.id ?? 'dashboard');
+              setView('app');
+              return;
+            }
+          }
           setAuthToken(null);
         });
     }
@@ -169,7 +252,7 @@ export default function App() {
   async function handleAuthenticated(loggedInUser: User) {
     setUser(loggedInUser);
     setActiveStoreId(loggedInUser.activeStoreId);
-    const loadedStores = await loadStores();
+    const loadedStores = await loadStores(loggedInUser);
     const firstStore = loadedStores.find((s) => s.id === loggedInUser.activeStoreId) ?? loadedStores[0];
 
     if (loggedInUser.role === 'admin' && loggedInUser.onboarding_completed === 0) {
@@ -200,7 +283,7 @@ export default function App() {
         method: 'PATCH',
         body: JSON.stringify(setupForm),
       });
-      await loadStores();
+      await loadStores(user);
       setUser((prev) => (prev ? { ...prev, onboarding_completed: 1 } : prev));
       setShowOnboarding(false);
       toast.success('Votre entreprise FrigoGest est configurée.');
@@ -217,6 +300,7 @@ export default function App() {
     } catch {
       // ignore
     }
+    clearCachedAuthProfile();
     setAuthToken(null);
     setUser(null);
     setStores([]);
@@ -229,9 +313,25 @@ export default function App() {
   function handleSwitchStore(storeId: number) {
     if (!user) return;
     setActiveStoreId(storeId);
-    setUser({ ...user, activeStoreId: storeId });
+    const nextUser = { ...user, activeStoreId: storeId };
+    setUser(nextUser);
+    cacheAuthProfile(nextUser, stores);
     const target = stores.find((s) => s.id === storeId);
     if (target) toast.info(`Dépôt actif : ${target.name}`);
+  }
+
+  if (factureToken) {
+    return (
+      <PublicInvoicePage
+        token={factureToken}
+        onBackToHome={() => {
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.delete('facture');
+          window.history.replaceState({}, '', nextUrl.toString());
+          setFactureToken(null);
+        }}
+      />
+    );
   }
 
   if (view === 'super-admin') {
@@ -460,6 +560,69 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-4 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
+          {/* Offline / Sync Queue Banner */}
+          {(!isOnline || offlineQueue.length > 0) && (
+            <div
+              role="status"
+              className={`mb-5 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print ${
+                !isOnline
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                  : offlineQueue.some((q) => q.status === 'failed')
+                  ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-900 dark:text-red-100'
+                  : 'bg-teal-50 dark:bg-teal-950/40 border-teal-200 dark:border-teal-800 text-teal-950 dark:text-teal-100'
+              }`}
+            >
+              <div className="flex items-start sm:items-center gap-2.5">
+                {!isOnline ? (
+                  <CloudOff className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5 sm:mt-0" />
+                ) : offlineQueue.some((q) => q.status === 'failed') ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400 mt-0.5 sm:mt-0" />
+                ) : (
+                  <RefreshCw className={`w-4 h-4 shrink-0 text-teal-600 dark:text-teal-400 ${syncingQueue ? 'animate-spin' : ''}`} />
+                )}
+                <div>
+                  <span className="font-semibold block sm:inline">
+                    {!isOnline
+                      ? 'Mode hors connexion actif'
+                      : offlineQueue.some((q) => q.status === 'failed')
+                      ? 'Synchronisation partielle — action requise'
+                      : 'Opérations en attente d’envoi'}
+                  </span>
+                  <span className="sm:ml-2 opacity-90">
+                    {!isOnline
+                      ? 'Vos ventes, mouvements et encaissements sont sauvegardés sur cet appareil.'
+                      : `${offlineQueue.filter((q) => q.status === 'pending').length} en attente · ${
+                          offlineQueue.filter((q) => q.status === 'failed').length
+                        } en conflit`}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {isOnline && offlineQueue.some((q) => q.status === 'pending') && (
+                  <button
+                    type="button"
+                    disabled={syncingQueue}
+                    onClick={() => runOfflineSync(false)}
+                    className="px-3 py-1.5 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingQueue ? 'animate-spin' : ''}`} />
+                    <span>{syncingQueue ? 'Envoi...' : 'Synchroniser maintenant'}</span>
+                  </button>
+                )}
+                {offlineQueue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQueueModal(true)}
+                    className="px-3 py-1.5 text-xs font-semibold bg-white/80 dark:bg-slate-900/70 border border-current/20 rounded-lg cursor-pointer"
+                  >
+                    Voir la file ({offlineQueue.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           <AnimatePresence mode="wait">
             <motion.div
               key={`${activeTab}-${user.activeStoreId}`}
@@ -469,10 +632,18 @@ export default function App() {
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
             >
               {activeTab === 'dashboard' && (
-                <DashboardModule currency={currency} onNavigate={setActiveTab} />
+                <DashboardModule
+                  currency={currency}
+                  storeName={currentStore?.name || authStatus.defaultStoreName}
+                  onNavigate={setActiveTab}
+                />
               )}
               {activeTab === 'pos' && (
-                <PosModule currency={currency} canSell={hasPerm('sales.pos')} />
+                <PosModule
+                  currency={currency}
+                  storeName={currentStore?.name || authStatus.defaultStoreName}
+                  canSell={hasPerm('sales.pos')}
+                />
               )}
               {activeTab === 'catalog' && (
                 <CatalogModule currency={currency} canManage={hasPerm('products.manage')} />
@@ -491,13 +662,17 @@ export default function App() {
                 />
               )}
               {activeTab === 'customers' && (
-                <CustomersModule currency={currency} canManage={hasPerm('customers.manage')} />
+                <CustomersModule
+                  currency={currency}
+                  storeName={currentStore?.name || authStatus.defaultStoreName}
+                  canManage={hasPerm('customers.manage')}
+                />
               )}
               {activeTab === 'reports' && (
                 <ReportsExcelModule currency={currency} canManageExcel={hasPerm('excel.manage')} />
               )}
               {activeTab === 'admin' && hasPerm('admin.manage') && (
-                <AdminModule currentUser={user} stores={stores} onStoresChanged={loadStores} />
+                <AdminModule currentUser={user} stores={stores} onStoresChanged={() => loadStores(user)} />
               )}
             </motion.div>
           </AnimatePresence>
@@ -677,6 +852,111 @@ export default function App() {
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Offline Queue Inspector Modal */}
+      <AnimatePresence>
+        {showQueueModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.97, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: 10 }}
+              className="bg-white dark:bg-[#0D1A2D] border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full max-h-[85vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white">
+                    File d’attente hors ligne ({offlineQueue.length})
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Opérations enregistrées localement en attente de validation serveur
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQueueModal(false)}
+                  className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {offlineQueue.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                    Toutes vos opérations sont synchronisées.
+                  </p>
+                ) : (
+                  offlineQueue.map((item) => (
+                    <div key={item.id} className="py-3 flex items-start justify-between gap-3 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 dark:text-white">{item.label}</p>
+                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                          {formatDateFr(item.createdAt)} · {item.status === 'failed' ? 'Conflit / Erreur' : 'En attente'}
+                        </p>
+                        {item.lastError && (
+                          <p className="mt-1 text-[11px] text-red-700 dark:text-red-400 font-medium">
+                            {item.lastError}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeOfflineQueueItem(item.id)}
+                        className="p-2 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                        title="Retirer de la file"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                {offlineQueue.some((q) => q.status === 'failed') ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      retryFailedOfflineItems();
+                      if (isOnline) runOfflineSync(false);
+                    }}
+                    className="px-3.5 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg cursor-pointer"
+                  >
+                    Réessayer les erreurs
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  {isOnline && offlineQueue.some((q) => q.status === 'pending') && (
+                    <button
+                      type="button"
+                      disabled={syncingQueue}
+                      onClick={() => runOfflineSync(false)}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg cursor-pointer"
+                    >
+                      {syncingQueue ? 'Synchronisation...' : 'Synchroniser maintenant'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowQueueModal(false)}
+                    className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                  >
+                    Fermer
+                  </button>
+                </div>
+              </div>
             </motion.div>
           </motion.div>
         )}

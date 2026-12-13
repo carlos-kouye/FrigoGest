@@ -3,9 +3,9 @@ import {
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
-  Boxes,
   ClipboardCheck,
   ClipboardList,
+  MessageCircle,
   PackagePlus,
   Plus,
   RefreshCw,
@@ -17,14 +17,17 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { MOVEMENT_LABELS, apiFetch, formatDateFr, formatKg, formatMoney } from '../api/client.ts';
+import { SYNC_COMPLETED_EVENT } from '../lib/offlineSync.ts';
+import { buildDailySummaryWhatsAppMessage, buildWhatsAppUrl } from '../lib/whatsapp.ts';
 import type { DashboardData } from '../types.ts';
 
 interface DashboardModuleProps {
   currency: string;
+  storeName?: string;
   onNavigate: (tab: string) => void;
 }
 
-export function DashboardModule({ currency, onNavigate }: DashboardModuleProps) {
+export function DashboardModule({ currency, storeName, onNavigate }: DashboardModuleProps) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -47,6 +50,11 @@ export function DashboardModule({ currency, onNavigate }: DashboardModuleProps) 
 
   useEffect(() => {
     load();
+    const onSynced = () => {
+      load();
+    };
+    window.addEventListener(SYNC_COMPLETED_EVENT, onSynced);
+    return () => window.removeEventListener(SYNC_COMPLETED_EVENT, onSynced);
   }, []);
 
   if (loading) {
@@ -104,6 +112,15 @@ export function DashboardModule({ currency, onNavigate }: DashboardModuleProps) 
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={buildWhatsAppUrl('', buildDailySummaryWhatsAppMessage(kpis, currency, storeName))}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Bilan WhatsApp</span>
+          </a>
           <button
             type="button"
             onClick={() => onNavigate('catalog')}

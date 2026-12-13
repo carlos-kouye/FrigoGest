@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ClipboardCheck, Plus, Search } from 'lucide-react';
 import { MOVEMENT_LABELS, apiFetch, formatDateFr, formatKg, formatMoney } from '../api/client.ts';
+import { SYNC_COMPLETED_EVENT } from '../lib/offlineSync.ts';
 import type { Product, StockMovement } from '../types.ts';
 import { useToast } from './Toast.tsx';
 
@@ -46,15 +47,23 @@ export function StocksModule({ currency, canManage }: StocksModuleProps) {
   async function loadData() {
     setLoading(true);
     try {
-      const [pRes, mRes] = await Promise.all([
+      const [pRes, mRes] = await Promise.allSettled([
         apiFetch<{ products: Product[] }>('/products'),
         apiFetch<{ movements: StockMovement[] }>('/stocks/movements'),
       ]);
-      setProducts(pRes.products.filter((p) => p.status === 'active'));
-      setMovements(mRes.movements);
-      if (pRes.products.length > 0 && !moveForm.productId) {
-        setMoveForm((f) => ({ ...f, productId: String(pRes.products[0].id) }));
-        setInvForm((f) => ({ ...f, productId: String(pRes.products[0].id) }));
+      if (pRes.status === 'fulfilled') {
+        const active = pRes.value.products.filter((p) => p.status === 'active');
+        setProducts(active);
+        if (pRes.value.products.length > 0 && !moveForm.productId) {
+          setMoveForm((f) => ({ ...f, productId: String(pRes.value.products[0].id) }));
+          setInvForm((f) => ({ ...f, productId: String(pRes.value.products[0].id) }));
+        }
+      }
+      if (mRes.status === 'fulfilled') {
+        setMovements(mRes.value.movements);
+      }
+      if (pRes.status === 'rejected') {
+        toast.error(pRes.reason instanceof Error ? pRes.reason.message : 'Chargement stocks impossible.');
       }
     } finally {
       setLoading(false);
@@ -63,6 +72,11 @@ export function StocksModule({ currency, canManage }: StocksModuleProps) {
 
   useEffect(() => {
     loadData();
+    const onSynced = () => {
+      loadData();
+    };
+    window.addEventListener(SYNC_COMPLETED_EVENT, onSynced);
+    return () => window.removeEventListener(SYNC_COMPLETED_EVENT, onSynced);
   }, []);
 
   const selectedMoveProduct = products.find((p) => String(p.id) === moveForm.productId);
@@ -73,7 +87,7 @@ export function StocksModule({ currency, canManage }: StocksModuleProps) {
     setMoveError('');
     setSubmittingMove(true);
     try {
-      await apiFetch('/stocks/movements', {
+      const res = await apiFetch<{ queuedOffline?: boolean }>('/stocks/movements', {
         method: 'POST',
         body: JSON.stringify({
           productId: Number(moveForm.productId),
@@ -88,7 +102,11 @@ export function StocksModule({ currency, canManage }: StocksModuleProps) {
       });
       setShowMoveForm(false);
       setMoveForm((f) => ({ ...f, quantityInput: '', motif: '', unitCostKg: '' }));
-      toast.success('Mouvement de stock enregistré.');
+      toast.success(
+        res.queuedOffline
+          ? 'Mouvement sauvegardé hors ligne (envoi dès le retour du réseau).'
+          : 'Mouvement de stock enregistré.'
+      );
       await loadData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur enregistrement mouvement.';
@@ -105,7 +123,12 @@ export function StocksModule({ currency, canManage }: StocksModuleProps) {
     setInvFeedback('');
     setSubmittingInv(true);
     try {
-      const res = await apiFetch<{ theoretical: number; physicalStockKg: number; variance: number }>(
+      const res = await apiFetch<{
+        theoretical: number;
+        physicalStockKg: number;
+        variance: number;
+        queuedOffline?: boolean;
+      }>(
         '/stocks/inventory',
         {
           method: 'POST',
@@ -120,7 +143,11 @@ export function StocksModule({ currency, canManage }: StocksModuleProps) {
       );
       const fb = `Inventaire enregistré : théorique ${res.theoretical} kg, physique ${res.physicalStockKg} kg, écart ${res.variance > 0 ? '+' : ''}${res.variance} kg.`;
       setInvFeedback(fb);
-      toast.success('Inventaire physique validé.');
+      toast.success(
+        res.queuedOffline
+          ? 'Inventaire sauvegardé hors ligne (envoi dès le retour du réseau).'
+          : 'Inventaire physique validé.'
+      );
       setInvForm((f) => ({ ...f, physicalStockKg: '' }));
       await loadData();
     } catch (err) {

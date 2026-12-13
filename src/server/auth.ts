@@ -189,6 +189,45 @@ export function revokeToken(token: string): void {
   revokedTokens.add(token);
 }
 
+const PUBLIC_INVOICE_SECRET = crypto
+  .createHmac('sha256', SESSION_SECRET)
+  .update('frigogest-public-invoice-v1')
+  .digest('hex');
+
+export function signPublicInvoiceToken(saleId: number, storeId: number, receiptNumber: string): string {
+  const payload = `${saleId}:${storeId}:${receiptNumber}`;
+  const sig = crypto.createHmac('sha256', PUBLIC_INVOICE_SECRET).update(payload).digest('base64url');
+  return `${saleId}.${storeId}.${sig}`;
+}
+
+export function parsePublicInvoiceToken(
+  token: string
+): { saleId: number; storeId: number; sig: string } | null {
+  const parts = String(token || '').trim().split('.');
+  if (parts.length !== 3) return null;
+  const [saleIdRaw, storeIdRaw, sig] = parts;
+  if (!/^\d+$/.test(saleIdRaw) || !/^\d+$/.test(storeIdRaw) || !sig) return null;
+  const saleId = Number(saleIdRaw);
+  const storeId = Number(storeIdRaw);
+  if (!Number.isSafeInteger(saleId) || saleId <= 0 || !Number.isSafeInteger(storeId) || storeId <= 0) {
+    return null;
+  }
+  return { saleId, storeId, sig };
+}
+
+export function verifyPublicInvoiceToken(token: string, receiptNumber: string): boolean {
+  const parsed = parsePublicInvoiceToken(token);
+  if (!parsed) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', PUBLIC_INVOICE_SECRET)
+    .update(`${parsed.saleId}:${parsed.storeId}:${receiptNumber}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(parsed.sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+}
+
 export function isSuperAdminEnvKeyConfigured(): boolean {
   const key = process.env.FRIGOGEST_SUPER_ADMIN_KEY || process.env.AQUAGEST_SUPER_ADMIN_KEY;
   return typeof key === 'string' && key.trim().length >= 8;

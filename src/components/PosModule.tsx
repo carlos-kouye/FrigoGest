@@ -1,12 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
-import { Award, Minus, Plus, Printer, Receipt, Search, ShoppingCart, Trash2, X } from 'lucide-react';
+import {
+  Award,
+  Copy,
+  ExternalLink,
+  MessageCircle,
+  Minus,
+  Plus,
+  Printer,
+  Receipt,
+  Search,
+  ShoppingCart,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { apiFetch, formatDateFr, formatKg, formatMoney } from '../api/client.ts';
+import { SYNC_COMPLETED_EVENT } from '../lib/offlineSync.ts';
+import { buildSaleWhatsAppMessage, buildWhatsAppUrl, getPublicInvoiceUrl } from '../lib/whatsapp.ts';
 import type { Customer, Product, Sale } from '../types.ts';
 import { FrigoGestLogo } from './AquaGestLogo.tsx';
 import { useToast } from './Toast.tsx';
 
 interface PosModuleProps {
   currency: string;
+  storeName?: string;
   canSell: boolean;
 }
 
@@ -20,7 +36,7 @@ interface CartItem {
   maxStockKg: number;
 }
 
-export function PosModule({ currency, canSell }: PosModuleProps) {
+export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
   const toast = useToast();
   const ticketRef = useRef<HTMLFormElement>(null);
   const [tab, setTab] = useState<'pos' | 'history'>('pos');
@@ -44,23 +60,39 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
   const [receiptSale, setReceiptSale] = useState<Sale | null>(null);
 
   async function loadAll() {
-    const [pRes, cRes, pmRes, sRes] = await Promise.all([
+    const [pRes, cRes, pmRes, sRes] = await Promise.allSettled([
       apiFetch<{ products: Product[] }>('/products'),
       apiFetch<{ customers: Customer[] }>('/customers'),
       apiFetch<{ paymentMethods: { id: number; name: string }[] }>('/payment-methods'),
       apiFetch<{ sales: Sale[] }>('/sales'),
     ]);
-    setProducts(pRes.products.filter((p) => p.status === 'active'));
-    setCustomers(cRes.customers);
-    setPaymentMethods(pmRes.paymentMethods);
-    if (pmRes.paymentMethods.length > 0) {
-      setPaymentMethod(pmRes.paymentMethods[0].name);
+    if (pRes.status === 'fulfilled') {
+      setProducts(pRes.value.products.filter((p) => p.status === 'active'));
     }
-    setSales(sRes.sales);
+    if (cRes.status === 'fulfilled') {
+      setCustomers(cRes.value.customers);
+    }
+    if (pmRes.status === 'fulfilled') {
+      setPaymentMethods(pmRes.value.paymentMethods);
+      if (pmRes.value.paymentMethods.length > 0 && !paymentMethod) {
+        setPaymentMethod(pmRes.value.paymentMethods[0].name);
+      }
+    }
+    if (sRes.status === 'fulfilled') {
+      setSales(sRes.value.sales);
+    }
+    if (pRes.status === 'rejected') {
+      toast.error(pRes.reason instanceof Error ? pRes.reason.message : 'Chargement catalogue impossible.');
+    }
   }
 
   useEffect(() => {
     loadAll();
+    const onSynced = () => {
+      loadAll();
+    };
+    window.addEventListener(SYNC_COMPLETED_EVENT, onSynced);
+    return () => window.removeEventListener(SYNC_COMPLETED_EVENT, onSynced);
   }, []);
 
   const selectedCustomer = customers.find((c) => String(c.id) === customerId) ?? null;
@@ -141,7 +173,7 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
     }
     setSubmitting(true);
     try {
-      const res = await apiFetch<{ sale: Sale }>('/sales', {
+      const res = await apiFetch<{ sale: Sale; queuedOffline?: boolean }>('/sales', {
         method: 'POST',
         body: JSON.stringify({
           saleDate,
@@ -163,7 +195,13 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
       setDiscountManual(false);
       setPaidAmountInput('');
       setReceiptSale(res.sale);
-      toast.success(`Vente ${res.sale.receipt_number} enregistrée (${formatMoney(res.sale.total_amount, currency)})`);
+      if (res.queuedOffline || res.sale.queuedOffline) {
+        toast.info(
+          `Vente ${res.sale.receipt_number} enregistrée hors ligne. Envoi automatique dès le retour du réseau.`
+        );
+      } else {
+        toast.success(`Vente ${res.sale.receipt_number} enregistrée (${formatMoney(res.sale.total_amount, currency)})`);
+      }
       await loadAll();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur validation vente.';
@@ -549,18 +587,32 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
                     </span>
                   </div>
                 </div>
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex items-center justify-between pt-1 gap-2">
                   <span className="text-xs font-mono text-red-600 dark:text-red-400">
                     {s.balance_due > 0 ? `Reste dû : ${formatMoney(s.balance_due, currency)}` : 'Soldée'}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setReceiptSale(s)}
-                    className="px-3 py-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400 bg-teal-50 dark:bg-teal-900/30 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Receipt className="w-3.5 h-3.5" />
-                    <span>Voir ticket</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={buildWhatsAppUrl(
+                        customers.find((c) => c.id === s.customer_id)?.phone,
+                        buildSaleWhatsAppMessage(s, currency, storeName)
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-lg inline-flex items-center gap-1"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptSale(s)}
+                      className="px-3 py-1.5 text-xs font-semibold text-teal-700 dark:text-teal-400 bg-teal-50 dark:bg-teal-900/30 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span>Ticket</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -582,13 +634,18 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
                   <th className="text-right px-3 py-3 font-medium">Encaissé</th>
                   <th className="text-right px-3 py-3 font-medium">Reste dû</th>
                   <th className="text-left px-3 py-3 font-medium">Statut</th>
-                  <th className="text-right px-5 py-3 font-medium">Ticket</th>
+                  <th className="text-right px-5 py-3 font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
                 {sales.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                    <td className="px-5 py-3 font-mono font-semibold text-[#0B1F3A] dark:text-white">{s.receipt_number}</td>
+                    <td className="px-5 py-3 font-mono font-semibold text-[#0B1F3A] dark:text-white">
+                      {s.receipt_number}
+                      {(s.queuedOffline || s.id < 0) && (
+                        <span className="ml-1.5 text-[10px] font-sans text-amber-700 dark:text-amber-400">(Hors ligne)</span>
+                      )}
+                    </td>
                     <td className="px-3 py-3 font-mono tabular-nums text-slate-700 dark:text-slate-300">{formatDateFr(s.sale_date)}</td>
                     <td className="px-3 py-3 text-slate-800 dark:text-slate-200">{s.customer_name}</td>
                     <td className="px-3 py-3 text-slate-600 dark:text-slate-400">{s.payment_method}</td>
@@ -604,15 +661,30 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
                         <span className="text-red-700 dark:text-red-400">Crédit</span>
                       )}
                     </td>
-                    <td className="px-5 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setReceiptSale(s)}
-                        className="text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Receipt className="w-3.5 h-3.5" />
-                        <span>Voir</span>
-                      </button>
+                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-3">
+                        <a
+                          href={buildWhatsAppUrl(
+                            customers.find((c) => c.id === s.customer_id)?.phone,
+                            buildSaleWhatsAppMessage(s, currency, storeName)
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                          title="Envoyer reçu / facture sur WhatsApp"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setReceiptSale(s)}
+                          className="text-teal-700 dark:text-teal-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          <span>Voir</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -683,7 +755,52 @@ export function PosModule({ currency, canSell }: PosModuleProps) {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2 no-print">
+            {receiptSale.queuedOffline && (
+              <div className="mt-3 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 no-print">
+                Ticket enregistré hors connexion : le lien de facture en ligne sera généré automatiquement dès le retour du réseau.
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2 no-print">
+              {receiptSale.invoice_token && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = getPublicInvoiceUrl(receiptSale.invoice_token);
+                      if (url && navigator.clipboard) {
+                        navigator.clipboard.writeText(url);
+                        toast.success('Lien de facture en ligne copié !');
+                      }
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copier lien</span>
+                  </button>
+                  <a
+                    href={getPublicInvoiceUrl(receiptSale.invoice_token)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-900/30 border border-sky-200 dark:border-sky-800 rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Facture web</span>
+                  </a>
+                </>
+              )}
+              <a
+                href={buildWhatsAppUrl(
+                  customers.find((c) => c.id === receiptSale.customer_id)?.phone,
+                  buildSaleWhatsAppMessage(receiptSale, currency, storeName)
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-1.5"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>WhatsApp</span>
+              </a>
               <button
                 type="button"
                 onClick={() => window.print()}
