@@ -355,7 +355,7 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
               <form
                 ref={ticketRef}
                 onSubmit={handleCheckout}
-                className="bg-white dark:bg-[#0D1A2D] border border-slate-200 dark:border-slate-800 rounded-xl p-5 sticky top-20 space-y-4"
+                className="bg-white dark:bg-[#0D1A2D] border border-slate-200 dark:border-slate-800 rounded-xl p-5 lg:sticky lg:top-4 space-y-4"
               >
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
                   <h2 className="font-display text-base font-bold text-[#0B1F3A] dark:text-white flex items-center gap-2">

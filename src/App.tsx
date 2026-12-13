@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -103,6 +103,7 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>([]);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mainScrollRef = useRef<HTMLElement>(null);
 
   // Offline queue & sync state
   const [offlineQueue, setOfflineQueue] = useState<OfflineQueueItem[]>(() => getOfflineQueue());
@@ -177,6 +178,11 @@ export default function App() {
       runOfflineSync(true);
     }
   }, [isOnline, user]);
+
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }, [activeTab, user?.activeStoreId]);
 
   useEffect(() => {
     checkStatus();
@@ -370,9 +376,9 @@ export default function App() {
   ).slice(0, 4);
 
   return (
-    <div className="min-h-screen bg-[#F4F7FB] dark:bg-[#060E1B] text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row transition-colors duration-200">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden print:h-auto print:overflow-visible bg-[#F4F7FB] dark:bg-[#060E1B] text-slate-900 dark:text-slate-100 flex flex-col lg:flex-row transition-colors duration-200">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-[#0B1F3A] dark:bg-[#091526] border-r border-transparent dark:border-slate-800 text-slate-200 shrink-0 no-print">
+      <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:h-screen lg:overflow-hidden bg-[#0B1F3A] dark:bg-[#091526] border-r border-transparent dark:border-slate-800 text-slate-200 shrink-0 no-print">
         <div className="px-5 py-5 border-b border-white/10">
           <FrigoGestLogo darkText={false} />
           <p className="mt-1.5 text-[11px] text-slate-400 truncate">
@@ -519,8 +525,8 @@ export default function App() {
       </AnimatePresence>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white/95 dark:bg-[#091526]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 py-3 flex items-center justify-between gap-3 no-print">
+      <div className="flex-1 flex flex-col min-w-0 lg:h-screen lg:overflow-hidden print:h-auto print:overflow-visible">
+        <header className="sticky top-0 z-20 lg:static shrink-0 bg-white/95 dark:bg-[#091526]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 sm:px-5 py-3 flex items-center justify-between gap-3 no-print">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -559,7 +565,8 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-5 lg:p-8 pb-24 lg:pb-8 max-w-[1440px] w-full mx-auto">
+        <main ref={mainScrollRef} className="flex-1 p-4 sm:p-5 lg:p-8 pb-24 lg:pb-8 lg:overflow-y-auto print:overflow-visible w-full">
+          <div className="max-w-[1440px] w-full mx-auto">
           {/* Offline / Sync Queue Banner */}
           {(!isOnline || offlineQueue.length > 0) && (
             <div
@@ -676,6 +683,7 @@ export default function App() {
               )}
             </motion.div>
           </AnimatePresence>
+          </div>
         </main>
       </div>
 
