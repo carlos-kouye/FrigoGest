@@ -650,6 +650,7 @@ export default function App() {
                   currency={currency}
                   storeName={currentStore?.name || authStatus.defaultStoreName}
                   canSell={hasPerm('sales.pos')}
+                  onNavigate={setActiveTab}
                 />
               )}
               {activeTab === 'catalog' && (

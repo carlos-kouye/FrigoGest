@@ -557,7 +557,7 @@ export function CatalogModule({ currency, canManage }: CatalogModuleProps) {
               </div>
 
               <div className="grid sm:grid-cols-2 gap-4">
-                {!editingId && (
+                {!editingId ? (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Stock initial (kg)</label>
                     <input
@@ -568,6 +568,19 @@ export function CatalogModule({ currency, canManage }: CatalogModuleProps) {
                       onChange={(e) => setForm({ ...form, stock_kg: e.target.value })}
                       className={`${inputCls} font-mono`}
                     />
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Doit être supérieur à 0 kg pour pouvoir vendre ce produit immédiatement en caisse.
+                    </p>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">Stock actuel en base</label>
+                    <div className="px-3 py-2 text-sm font-mono bg-slate-50 dark:bg-[#0B172A] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg">
+                      {form.stock_kg} kg
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Pour modifier ce stock, utilisez l’onglet <strong>Stocks &amp; Inventaires</strong>.
+                    </p>
                   </div>
                 )}
                 <div>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
+  Boxes,
   Copy,
   ExternalLink,
   MessageCircle,
@@ -24,6 +26,7 @@ interface PosModuleProps {
   currency: string;
   storeName?: string;
   canSell: boolean;
+  onNavigate?: (tab: string) => void;
 }
 
 interface CartItem {
@@ -36,7 +39,7 @@ interface CartItem {
   maxStockKg: number;
 }
 
-export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
+export function PosModule({ currency, storeName, canSell, onNavigate }: PosModuleProps) {
   const toast = useToast();
   const ticketRef = useRef<HTMLFormElement>(null);
   const [tab, setTab] = useState<'pos' | 'history'>('pos');
@@ -217,6 +220,8 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
       p.name.toLowerCase().includes(search.toLowerCase()) ||
       p.sku.toLowerCase().includes(search.toLowerCase())
   );
+  const inStockCount = products.filter((p) => Number(p.stock_kg) > 0).length;
+  const zeroStockCount = products.length - inStockCount;
 
   return (
     <div className="space-y-6">
@@ -274,6 +279,69 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
           <div className="grid lg:grid-cols-12 gap-6 no-print">
             {/* Product Selection */}
             <div className="lg:col-span-7 space-y-4">
+              {!canSell && (
+                <div className="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-4 py-3 text-xs text-red-800 dark:text-red-200 flex items-center gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>Votre rôle actuel ne dispose pas de la permission d’encaisser des ventes.</span>
+                </div>
+              )}
+
+              {products.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1A2D] p-6 text-center space-y-3">
+                  <p className="text-sm font-semibold text-[#0B1F3A] dark:text-white">
+                    Aucun produit actif dans ce dépôt.
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Créez vos poissons dans le catalogue ou importez votre fichier Excel avec leur stock disponible.
+                  </p>
+                  {onNavigate && (
+                    <div className="flex flex-wrap justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('catalog')}
+                        className="px-3.5 py-2 text-xs font-semibold text-white bg-[#0B1F3A] dark:bg-teal-600 rounded-lg cursor-pointer"
+                      >
+                        Aller au Catalogue produits
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('reports')}
+                        className="px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
+                      >
+                        Importer depuis Excel
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                inStockCount === 0 && (
+                  <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3.5 text-xs text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+                      <div>
+                        <p className="font-semibold">
+                          Tous vos produits ({zeroStockCount}) ont actuellement un stock à 0 kg.
+                        </p>
+                        <p className="mt-0.5 opacity-90">
+                          Pour activer le bouton « + Ajouter », enregistrez une entrée de stock dans{' '}
+                          <strong>Stocks &amp; Inventaires</strong> (ou réimportez votre colonne « Stock actuel / physique » dans Rapports &amp; Excel).
+                        </p>
+                      </div>
+                    </div>
+                    {onNavigate && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('stocks')}
+                        className="px-3 py-2 text-xs font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                      >
+                        <Boxes className="w-3.5 h-3.5" />
+                        <span>Approvisionner le stock</span>
+                      </button>
+                    )}
+                  </div>
+                )
+              )}
+
               <div className="relative">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -290,12 +358,14 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
                   const pkgs = getPackagings(p);
                   const selectedIdx = selectedPkgByProduct[p.id] ?? 0;
                   const activePkg = pkgs[selectedIdx] ?? pkgs[0];
-                  const out = p.stock_kg <= 0;
+                  const out = Number(p.stock_kg) <= 0;
                   return (
                     <div
                       key={p.id}
-                      className={`bg-white dark:bg-[#0D1A2D] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between transition-colors ${
-                        out ? 'opacity-60' : ''
+                      className={`bg-white dark:bg-[#0D1A2D] border rounded-xl p-4 flex flex-col justify-between transition-colors ${
+                        out
+                          ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/25 dark:bg-[#0D1A2D]'
+                          : 'border-slate-200 dark:border-slate-800'
                       }`}
                     >
                       <div>
@@ -305,11 +375,11 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
                             <h3 className="font-display text-sm font-bold text-[#0B1F3A] dark:text-white">{p.name}</h3>
                           </div>
                           <span
-                            className={`font-mono text-xs font-semibold tabular-nums ${
+                            className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${
                               out ? 'text-red-700 dark:text-red-400' : 'text-teal-700 dark:text-teal-400'
                             }`}
                           >
-                            {formatKg(p.stock_kg)}
+                            {out ? '0 kg (épuisé)' : formatKg(p.stock_kg)}
                           </span>
                         </div>
 
@@ -339,9 +409,16 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
                           type="button"
                           disabled={!canSell || out}
                           onClick={() => addToCart(p)}
-                          className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-[#0B1F3A] dark:bg-teal-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-teal-500 disabled:opacity-40 cursor-pointer"
+                          title={
+                            !canSell
+                              ? 'Permission de vente requise'
+                              : out
+                              ? 'Stock à 0 kg — Enregistrez une entrée de stock dans Stocks & Inventaires'
+                              : 'Ajouter au ticket de caisse'
+                          }
+                          className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-white bg-[#0B1F3A] dark:bg-teal-600 rounded-lg hover:bg-[#132d52] dark:hover:bg-teal-500 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          + Ajouter
+                          {out ? 'Stock à 0' : '+ Ajouter'}
                         </button>
                       </div>
                     </div>
@@ -546,9 +623,20 @@ export function PosModule({ currency, storeName, canSell }: PosModuleProps) {
                 <button
                   type="submit"
                   disabled={!canSell || submitting || cart.length === 0}
-                  className="w-full min-h-[46px] py-3 text-sm font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-xl disabled:opacity-50 cursor-pointer shadow-sm"
+                  title={
+                    !canSell
+                      ? 'Permission de vente requise'
+                      : cart.length === 0
+                      ? 'Ajoutez au moins un produit en stock dans le panier'
+                      : 'Valider la vente et imprimer le reçu'
+                  }
+                  className="w-full min-h-[46px] py-3 text-sm font-semibold text-white bg-[#F97316] hover:bg-[#EA580C] rounded-xl disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-sm"
                 >
-                  {submitting ? 'Validation...' : 'Valider la vente et imprimer le reçu'}
+                  {submitting
+                    ? 'Validation...'
+                    : cart.length === 0
+                    ? 'Ajoutez un produit au panier pour valider'
+                    : 'Valider la vente et imprimer le reçu'}
                 </button>
               </form>
             </div>

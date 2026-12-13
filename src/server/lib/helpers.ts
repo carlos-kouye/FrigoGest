@@ -25,13 +25,28 @@ export function addDaysISO(baseISO: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function toCleanNumber(val: unknown): number {
+  if (val === null || val === undefined) return Number.NaN;
+  if (typeof val === 'number') return val;
+  if (typeof val !== 'string') return Number(val);
+  let s = val.trim().replace(/[\s\u00A0\u202F]+/g, '');
+  if (!s) return Number.NaN;
+  s = s.replace(/(kg|fcfa|xof|cfa|f)$/i, '');
+  if (s.includes(',') && !s.includes('.')) {
+    s = s.replace(',', '.');
+  } else if (s.includes(',') && s.includes('.')) {
+    s = s.replace(/,/g, '');
+  }
+  return Number(s);
+}
+
 export function asPositiveNum(val: unknown, fallback = 0): number {
-  const n = Number(val);
+  const n = toCleanNumber(val);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 export function asNum(val: unknown, fallback = 0): number {
-  const n = Number(val);
+  const n = toCleanNumber(val);
   return Number.isFinite(n) ? n : fallback;
 }
 

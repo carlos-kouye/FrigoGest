@@ -112,16 +112,21 @@ export function ReportsExcelModule({ currency, canManageExcel }: ReportsExcelMod
   }, []);
 
   function autoSuggestMapping(sheet: ParsedSheet) {
-    const findHeader = (candidates: string[]) =>
-      sheet.headers.find((h) => candidates.some((c) => h.toLowerCase().includes(c))) || '';
+    const findHeader = (candidates: string[], exclude: string[] = []) =>
+      sheet.headers.find((h) => {
+        const low = h.toLowerCase();
+        return candidates.some((c) => low.includes(c)) && !exclude.some((ex) => low.includes(ex));
+      }) || '';
     setMapping({
       date: findHeader(['date']),
-      product: findHeader(['désignation', 'designation', 'produit', 'article']),
+      product: findHeader(['désignation', 'designation', 'produit', 'article', 'poisson']),
       qtyIn: findHeader(['entrée', 'entree', 'qté e', 'qte e', 'appro']),
       qtyOut: findHeader(['sortie', 'vente', 'qté s', 'qte s']),
-      unitCost: findHeader(['prix d\'entrée', 'prix achat', 'cout', 'coût', 'pu achat']),
-      unitPrice: findHeader(['prix de sortie', 'prix vente', 'pu vente']),
-      physicalStock: findHeader(['stock physique', 'physique']),
+      unitCost: findHeader(["prix d'entrée", 'prix achat', 'cout', 'coût', 'pu achat', 'achat / kg']),
+      unitPrice: findHeader(['prix de sortie', 'prix vente', 'pu vente', 'vente / kg']),
+      physicalStock:
+        findHeader(['stock restant', 'stock physique', 'stock actuel', 'stock initial', 'physique', 'stock (kg)', 'en stock']) ||
+        findHeader(['stock'], ['valeur', 'seuil', 'alerte']),
       category: findHeader(['catégorie', 'categorie', 'type']),
       label: findHeader(['libellé', 'libelle', 'motif', 'désignation', 'traitement']),
       amount: findHeader(['montant', 'somme', 'dépense', 'depense']),
@@ -203,7 +208,7 @@ export function ReportsExcelModule({ currency, canManageExcel }: ReportsExcelMod
       });
       setImportResult(res);
       toast.success(`Import terminé : ${res.imported} ligne(s) intégrée(s).`);
-      await runReport();
+      await loadMetaAndReport();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur importation.';
       setExcelError(msg);
@@ -522,6 +527,13 @@ export function ReportsExcelModule({ currency, canManageExcel }: ReportsExcelMod
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Prix de sortie</label>
                             <select value={mapping.unitPrice} onChange={(e) => setMapping({ ...mapping, unitPrice: e.target.value })} className={smallSelectCls}>
+                              <option value="">Aucun</option>
+                              {activeSheet.headers.map((h) => <option key={h} value={h}>{h}</option>)}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">Stock actuel / physique (kg)</label>
+                            <select value={mapping.physicalStock} onChange={(e) => setMapping({ ...mapping, physicalStock: e.target.value })} className={smallSelectCls}>
                               <option value="">Aucun</option>
                               {activeSheet.headers.map((h) => <option key={h} value={h}>{h}</option>)}
                             </select>

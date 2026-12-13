@@ -399,7 +399,7 @@ financeAdminRouter.post(
         const headers = (rowsMatrix[headerIdx] ?? []).map((h, idx) => String(h ?? '').trim() || `Colonne_${idx + 1}`);
         const dataRows = rowsMatrix.slice(headerIdx + 1).filter((r) => r.some((c) => String(c ?? '').trim() !== ''));
 
-        const parsedRows = dataRows.slice(0, 150).map((r, rIdx) => {
+        const parsedRows = dataRows.slice(0, 500).map((r, rIdx) => {
           const obj: Record<string, string | number> = { _rowNumber: headerIdx + rIdx + 2 };
           headers.forEach((h, cIdx) => {
             const cellVal = r[cIdx];
@@ -527,19 +527,26 @@ financeAdminRouter.post(
               continue;
             }
 
-            let prod = await tx.get<{ id: number; stock_kg: number; purchase_price_kg: number; sale_price_kg: number }>(
-              'SELECT id, stock_kg, purchase_price_kg, sale_price_kg FROM products WHERE store_id = ? AND LOWER(name) = LOWER(?)',
+            let prod = await tx.get<{
+              id: number;
+              stock_kg: number;
+              purchase_price_kg: number;
+              sale_price_kg: number;
+              kg_per_carton: number;
+            }>(
+              'SELECT id, stock_kg, purchase_price_kg, sale_price_kg, kg_per_carton FROM products WHERE store_id = ? AND LOWER(name) = LOWER(?)',
               storeId,
               prodName
             );
 
+            let createdNow = false;
             if (!prod) {
               const skuPrefix = prodName.replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase() || 'ART';
               const sku = `${skuPrefix}-${Math.floor(10 + Math.random() * 89)}`;
               const pRes = await tx.run(
                 `
                 INSERT INTO products (store_id, name, sku, default_packaging, kg_per_carton, purchase_price_kg, sale_price_kg, sale_price_carton, stock_kg, alert_threshold_kg, status, is_demo)
-                VALUES (?, ?, ?, 'Carton 20 kg', 20, ?, ?, ?, 0, 40, 'active', 0)
+                VALUES (?, ?, ?, 'Carton', 20, ?, ?, ?, 0, 40, 'active', 0)
                 `,
                 storeId,
                 prodName,
@@ -567,7 +574,35 @@ financeAdminRouter.post(
                 unitPrice * 20,
                 unitCost * 20
               );
-              prod = { id: newProdId, stock_kg: 0, purchase_price_kg: unitCost, sale_price_kg: unitPrice };
+              prod = { id: newProdId, stock_kg: 0, purchase_price_kg: unitCost, sale_price_kg: unitPrice, kg_per_carton: 20 };
+              createdNow = true;
+            } else {
+              const nextBuy = Number(prod.purchase_price_kg) <= 0 && unitCost > 0 ? unitCost : Number(prod.purchase_price_kg);
+              const nextSell = Number(prod.sale_price_kg) <= 0 && unitPrice > 0 ? unitPrice : Number(prod.sale_price_kg);
+              if (nextBuy !== Number(prod.purchase_price_kg) || nextSell !== Number(prod.sale_price_kg)) {
+                const kgPerCarton = Number(prod.kg_per_carton) || 20;
+                await tx.run(
+                  'UPDATE products SET purchase_price_kg = ?, sale_price_kg = ?, sale_price_carton = ? WHERE id = ?',
+                  nextBuy,
+                  nextSell,
+                  nextSell * kgPerCarton,
+                  prod.id
+                );
+                await tx.run(
+                  "UPDATE product_packagings SET sale_price = ?, purchase_price = ? WHERE product_id = ? AND unit_type = 'kg'",
+                  nextSell,
+                  nextBuy,
+                  prod.id
+                );
+                await tx.run(
+                  "UPDATE product_packagings SET sale_price = ?, purchase_price = ? WHERE product_id = ? AND unit_type != 'kg'",
+                  nextSell * kgPerCarton,
+                  nextBuy * kgPerCarton,
+                  prod.id
+                );
+                prod.purchase_price_kg = nextBuy;
+                prod.sale_price_kg = nextSell;
+              }
             }
 
             if (qtyIn > 0) {
@@ -672,6 +707,69 @@ financeAdminRouter.post(
                 );
                 prod.stock_kg = after;
                 imported++;
+              }
+            }
+
+            if (qtyIn === 0 && qtyOut === 0 && physicalStock !== null && physicalStock >= 0) {
+              const before = Number(prod.stock_kg);
+              let skipStock = false;
+              if (skipDuplicates && !createdNow && before === physicalStock) {
+                const dup = await tx.get(
+                  "SELECT id FROM stock_movements WHERE store_id = ? AND product_id = ? AND movement_date = ? AND stock_after_kg = ?",
+                  storeId,
+                  prod.id,
+                  moveDate,
+                  physicalStock
+                );
+                if (dup) {
+                  skipped++;
+                  skipStock = true;
+                }
+              }
+              if (!skipStock) {
+                if (physicalStock !== before) {
+                  const delta = Number((physicalStock - before).toFixed(3));
+                  const nextCost = unitCost > 0 ? unitCost : Number(prod.purchase_price_kg);
+                  const moveType = before === 0 && physicalStock > 0 ? 'entry' : 'inventory';
+                  await tx.run(
+                    'UPDATE products SET stock_kg = ?, purchase_price_kg = ? WHERE id = ?',
+                    physicalStock,
+                    nextCost,
+                    prod.id
+                  );
+                  await tx.run(
+                    `
+                    INSERT INTO stock_movements (
+                      store_id, movement_date, product_id, movement_type, quantity_input, unit_label,
+                      quantity_kg, signed_kg, unit_cost_kg, unit_price_kg, total_cost, total_revenue,
+                      stock_before_kg, stock_after_kg, physical_stock_kg, variance_kg, motif, reference_id, user_id, user_name, is_demo
+                    ) VALUES (?, ?, ?, ?, ?, 'kg', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'EXCEL-IMPORT', ?, ?, 0)
+                    `,
+                    storeId,
+                    moveDate,
+                    prod.id,
+                    moveType,
+                    physicalStock,
+                    Math.abs(delta),
+                    delta,
+                    nextCost,
+                    unitPrice || prod.sale_price_kg,
+                    Math.abs(delta) * nextCost,
+                    before,
+                    physicalStock,
+                    physicalStock,
+                    moveType === 'inventory' ? delta : null,
+                    `Stock importé Excel (${sheetName})`,
+                    req.user!.id,
+                    req.user!.full_name
+                  );
+                  prod.stock_kg = physicalStock;
+                  imported++;
+                } else if (createdNow) {
+                  imported++;
+                } else {
+                  skipped++;
+                }
               }
             }
           }
