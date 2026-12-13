@@ -481,7 +481,6 @@ export function VitrinePage({ onOpenApp, onOpenSuperAdmin, isAuthenticated }: Vi
 
           <div className="hidden lg:flex items-center gap-3 shrink-0">
             <ThemeToggle />
-            <PWAInstallButton variant="navbar" />
             {!isAuthenticated && (
               <button
                 type="button"
